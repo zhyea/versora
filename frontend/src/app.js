@@ -9,13 +9,103 @@ const MODES = [
   { code: 'QA', label: '问答' }
 ]
 
+const PROVIDERS = [
+  { code: 'OLLAMA', label: 'Ollama' },
+  { code: 'OPENAI_COMPATIBLE', label: 'OpenAI 兼容' }
+]
+
+/** OpenAI 兼容供应商只预填服务地址，模型名以 /models 拉取结果或手填为准 */
+const PROVIDER_PRESETS = [
+  { label: 'OpenAI', baseUrl: 'https://api.openai.com/v1' },
+  { label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1' },
+  { label: 'Moonshot', baseUrl: 'https://api.moonshot.cn/v1' },
+  { label: '阿里百炼', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1' },
+  { label: '智谱 GLM', baseUrl: 'https://open.bigmodel.cn/api/paas/v4' },
+  { label: 'SiliconFlow', baseUrl: 'https://api.siliconflow.cn/v1' }
+]
+
 function countChars(text) {
   return (text || '').replace(/\s/g, '').length
 }
 
+const CATEGORY_LABELS = {
+  TYPO: '错别字',
+  PUNCT: '标点',
+  GRAMMAR: '语法',
+  FACT: '前后矛盾',
+  REDUNDANT: '冗余',
+  OTHER: '其他'
+}
+
+const SEVERITY_LABELS = { HIGH: '高', MEDIUM: '中', LOW: '低' }
+const STATUS_LABELS = { OPEN: '待处理', APPLIED: '已采纳', IGNORED: '已忽略', STALE: '已失效' }
+
+const PUNCT_MAP = {
+  '“': '"', '”': '"', '„': '"', '‟': '"', '＂': '"',
+  '‘': "'", '’': "'", '‚': "'", '‛': "'", '＇': "'",
+  '—': '-', '–': '-', '―': '-', '－': '-', '…': '.', '⋯': '.',
+  '，': ',', '。': '.', '！': '!', '？': '?', '：': ':', '；': ';',
+  '（': '(', '）': ')', '《': '<', '〈': '<', '》': '>', '〉': '>'
+}
+
+function mapText(text, foldPunctuation) {
+  let chars = ''
+  const positions = []
+  for (let i = 0; i < text.length; i++) {
+    let c = text[i]
+    if (/\s/.test(c)) {
+      continue
+    }
+    if (foldPunctuation) {
+      c = PUNCT_MAP[c] || c
+      if ((c === '-' && chars.endsWith('-')) || (c === '.' && chars.endsWith('.'))) {
+        continue
+      }
+    }
+    chars += c
+    positions.push(i)
+  }
+  return { chars, positions }
+}
+
+/** 与后端 ChapterIssueLocator 同一套降级策略：逐字 → 去空白 → 再折叠标点 */
+function locateQuote(content, quote) {
+  if (!content || !quote) {
+    return null
+  }
+  const exact = content.indexOf(quote)
+  if (exact >= 0) {
+    return { start: exact, end: exact + quote.length }
+  }
+  const trimmed = quote.trim()
+  if (trimmed && trimmed !== quote) {
+    const hit = content.indexOf(trimmed)
+    if (hit >= 0) {
+      return { start: hit, end: hit + trimmed.length }
+    }
+  }
+  const target = trimmed || quote
+  for (const fold of [false, true]) {
+    const source = mapText(content, fold)
+    const wanted = mapText(target, fold)
+    if (!wanted.chars) {
+      continue
+    }
+    const index = source.chars.indexOf(wanted.chars)
+    if (index >= 0) {
+      return {
+        start: source.positions[index],
+        end: source.positions[index + wanted.chars.length - 1] + 1
+      }
+    }
+  }
+  return null
+}
+
+
 export function versoraApp() {
   return {
-    meta: { model: '…', version: '' },
+    meta: { model: '…', provider: 'OLLAMA', providerLabel: 'Ollama', version: '' },
     books: [],
     activeBookId: null,
     activeChapter: null,
@@ -23,11 +113,49 @@ export function versoraApp() {
     sessionId: null,
     mode: 'POLISH',
     modes: MODES,
+    providers: PROVIDERS,
+    providerPresets: PROVIDER_PRESETS,
     instruction: '',
     streaming: false,
     saving: false,
     saveState: '',
+    waitSeconds: 0,
+    abortController: null,
+    viewMode: 'edit',
+    issues: [],
+    issuesLoading: false,
+    undoAvailable: false,
+    applyingIssueId: null,
+    showHandled: false,
+    proofreading: false,
+    proofreadThinking: '',
+    proofreadShowThinking: true,
+    proofreadProgress: '',
+    proofreadSeconds: 0,
+    proofreadError: '',
+    proofreadAbort: null,
+    tip: { issue: null, x: 0, y: 0, above: false, pinned: false },
     toast: '',
+    settingsOpen: false,
+    settingsLoading: false,
+    settingsSaving: false,
+    settingsError: '',
+    modelOptions: [],
+    modelsLoading: false,
+    providerDrafts: {},
+    settings: {
+      provider: 'OLLAMA',
+      providerLabel: 'Ollama',
+      baseUrl: 'http://localhost:11434',
+      model: '',
+      temperature: 0.7,
+      numCtx: 32768,
+      thinking: true,
+      hasApiKey: false,
+      apiKey: '',
+      clearApiKey: false,
+      updatedAt: null
+    },
     modal: { open: false, type: 'book', title: '', author: '', genre: '', bookId: null },
     importOpen: false,
     importStep: 'select',
@@ -73,6 +201,74 @@ export function versoraApp() {
       return this.chapterList.filter((item) => item.status === 'DONE').length
     },
 
+    get openIssues() {
+      return this.issues.filter((item) => item.status === 'OPEN')
+    },
+
+    get openIssueCount() {
+      return this.openIssues.length
+    },
+
+    get handledIssues() {
+      return this.issues.filter((item) => item.status === 'APPLIED' || item.status === 'IGNORED')
+    },
+
+    get staleIssueCount() {
+      return this.issues.filter((item) => item.status === 'STALE').length
+    },
+
+    /** 正文切片：普通段落 + 带 issue 的高亮片段，交给 x-for 渲染，避免用 x-html 拼字符串 */
+    get reviewSegments() {
+      const content = this.activeChapter?.content || ''
+      if (!content) {
+        return []
+      }
+      const located = []
+      for (const issue of this.issues) {
+        if (issue.status !== 'OPEN') {
+          continue
+        }
+        let range = null
+        if (Number.isInteger(issue.startOffset) && issue.startOffset >= 0
+            && content.slice(issue.startOffset, issue.endOffset) === issue.quote) {
+          range = { start: issue.startOffset, end: issue.endOffset }
+        } else {
+          range = locateQuote(content, issue.quote)
+        }
+        if (range && range.start >= 0 && range.end > range.start) {
+          located.push({ issue, ...range })
+        }
+      }
+      located.sort((a, b) => a.start - b.start || b.end - a.end)
+
+      const segments = []
+      let cursor = 0
+      for (const item of located) {
+        if (item.start < cursor) {
+          continue
+        }
+        if (item.start > cursor) {
+          segments.push({ text: content.slice(cursor, item.start), issue: null })
+        }
+        segments.push({ text: content.slice(item.start, item.end), issue: item.issue })
+        cursor = item.end
+      }
+      if (cursor < content.length) {
+        segments.push({ text: content.slice(cursor), issue: null })
+      }
+      return segments
+    },
+
+    get tipStyle() {
+      return `left:${this.tip.x}px; top:${this.tip.y}px; width:340px;`
+        + (this.tip.above ? ' transform:translateY(-100%);' : '')
+    },
+
+    get settingsUpdatedLabel() {
+      const value = this.settings.updatedAt
+      return value ? '上次保存 ' + String(value).replace('T', ' ').slice(0, 16) : ''
+    },
+
     async init() {
       api.meta().then((meta) => (this.meta = meta)).catch(() => {})
       await this.refreshBooks()
@@ -114,6 +310,10 @@ export function versoraApp() {
         this.notify('正在生成，等这一轮结束再切换章节')
         return
       }
+      if (this.proofreading) {
+        this.notify('正在校对，等这一轮结束再切换章节')
+        return
+      }
       if (this.activeChapter && this.activeChapter.id !== chapter.id) {
         await this.saveChapter()
       }
@@ -121,9 +321,33 @@ export function versoraApp() {
       try {
         this.activeChapter = await api.getChapter(chapter.id)
         this.saveState = ''
+        this.viewMode = 'edit'
+        this.showHandled = false
+        this.closeTip()
+        await this.loadIssues(chapter.id)
         await this.loadHistory(chapter.id)
       } catch (error) {
         this.notify(error.message)
+      }
+    },
+
+    async loadIssues(chapterId) {
+      if (!chapterId) {
+        this.issues = []
+        this.undoAvailable = false
+        return
+      }
+      this.issuesLoading = true
+      try {
+        const review = await api.listIssues(chapterId)
+        this.issues = review?.issues ?? []
+        this.undoAvailable = !!review?.undoAvailable
+      } catch {
+        // 校对接口不可用时不影响正常写作，静默降级
+        this.issues = []
+        this.undoAvailable = false
+      } finally {
+        this.issuesLoading = false
       }
     },
 
@@ -133,7 +357,11 @@ export function versoraApp() {
       try {
         const history = await api.chatHistory(chapterId)
         this.sessionId = history?.sessionId ?? null
-        this.messages = history?.messages ?? []
+        this.messages = (history?.messages ?? []).map((message) => ({
+          ...message,
+          thinking: '',
+          showThinking: false
+        }))
       } catch (error) {
         this.notify(error.message)
       }
@@ -183,9 +411,14 @@ export function versoraApp() {
       }
       this.messages.push({ role: 'user', content: text })
       const index = this.messages.length
-      this.messages.push({ role: 'assistant', content: '' })
+      this.messages.push({ role: 'assistant', content: '', thinking: '', showThinking: true })
       this.instruction = ''
       this.streaming = true
+      this.waitSeconds = 0
+      this.waitTimer = setInterval(() => {
+        this.waitSeconds += 1
+      }, 1000)
+      this.abortController = new AbortController()
       this.$nextTick(() => this.scrollChat())
 
       try {
@@ -197,12 +430,17 @@ export function versoraApp() {
             instruction: text
           },
           (event) => {
-            if (event.type === 'delta') {
-              const target = this.messages[index]
-              if (target) {
-                target.content += event.text
-                this.scrollChat()
-              }
+            const target = this.messages[index]
+            if (!target) {
+              return
+            }
+            if (event.type === 'thinking') {
+              target.thinking += event.text
+              this.scrollChat()
+              this.$nextTick(() => this.scrollThinking())
+            } else if (event.type === 'delta') {
+              target.content += event.text
+              this.scrollChat()
             } else if (event.type === 'done') {
               if (event.sessionId) {
                 this.sessionId = event.sessionId
@@ -210,16 +448,29 @@ export function versoraApp() {
             } else if (event.type === 'error') {
               this.appendError(index, `模型调用失败：${event.text}`)
             }
-          }
+          },
+          this.abortController.signal
         )
       } catch (error) {
-        this.appendError(index, `请求失败：${error.message}`)
+        if (error.name === 'AbortError') {
+          this.appendError(index, '已停止生成，本次回答未保存到历史')
+        } else {
+          this.appendError(index, `请求失败：${error.message}`)
+        }
       } finally {
         this.streaming = false
-        if (!this.messages[index]?.content) {
+        clearInterval(this.waitTimer)
+        this.abortController = null
+        if (!this.messages[index]?.content && !this.messages[index]?.thinking) {
           this.messages.splice(index, 1)
         }
         this.$nextTick(() => this.scrollChat())
+      }
+    },
+
+    stop() {
+      if (this.abortController) {
+        this.abortController.abort()
       }
     },
 
@@ -232,6 +483,18 @@ export function versoraApp() {
       const box = this.$refs.chatBox
       if (box) {
         box.scrollTop = box.scrollHeight
+      }
+    },
+
+    /** 思考区限高，需要自己跟到最新一行 */
+    scrollThinking() {
+      const box = this.$refs.chatBox
+      if (!box) {
+        return
+      }
+      const active = box.querySelector('[data-thinking-scroll="1"]')
+      if (active) {
+        active.scrollTop = active.scrollHeight
       }
     },
 
@@ -291,6 +554,248 @@ export function versoraApp() {
       this.activeChapter.status = this.activeChapter.status === 'DONE' ? 'DRAFT' : 'DONE'
       await this.saveChapter()
       this.notify(this.activeChapter.status === 'DONE' ? '已标记为定稿' : '已改回草稿')
+    },
+
+    setViewMode(mode) {
+      if (mode === 'review' && !this.activeChapter) {
+        return
+      }
+      this.viewMode = mode
+      if (mode === 'edit') {
+        this.closeTip()
+      }
+    },
+
+    async proofreadChapter() {
+      if (!this.activeChapter || this.proofreading || this.streaming) {
+        return
+      }
+      if (this.openIssueCount
+          && !window.confirm(`重新校对会替换当前 ${this.openIssueCount} 条待处理意见，继续？`)) {
+        return
+      }
+
+      this.viewMode = 'review'
+      this.proofreading = true
+      this.proofreadError = ''
+      this.proofreadThinking = ''
+      this.proofreadShowThinking = true
+      this.proofreadProgress = ''
+      this.proofreadSeconds = 0
+      this.closeTip()
+      this.proofreadTimer = setInterval(() => {
+        this.proofreadSeconds += 1
+      }, 1000)
+      this.proofreadAbort = new AbortController()
+      let completed = false
+
+      try {
+        await api.proofread(
+          this.activeChapter.id,
+          (event) => {
+            if (event.type === 'thinking') {
+              this.proofreadThinking += event.text
+              this.$nextTick(() => this.scrollProofreadThinking())
+            } else if (event.type === 'progress') {
+              this.proofreadProgress = event.text
+            } else if (event.type === 'done') {
+              completed = true
+              this.proofreadProgress = `校对完成 · ${event.issueCount ?? 0} 条意见`
+            } else if (event.type === 'error') {
+              this.proofreadError = event.text || '校对失败'
+            }
+          },
+          this.proofreadAbort.signal
+        )
+      } catch (error) {
+        if (error.name === 'AbortError') {
+          this.notify('已停止校对')
+        } else {
+          this.proofreadError = error.message || '校对失败'
+        }
+      } finally {
+        this.proofreading = false
+        clearInterval(this.proofreadTimer)
+        this.proofreadAbort = null
+        if (completed && this.activeChapter) {
+          await this.loadIssues(this.activeChapter.id)
+          this.notify(this.openIssueCount
+            ? `校对完成，${this.openIssueCount} 条意见待处理`
+            : '校对完成，没有发现明确错误')
+        }
+      }
+    },
+
+    stopProofread() {
+      if (this.proofreadAbort) {
+        this.proofreadAbort.abort()
+      }
+    },
+
+    scrollProofreadThinking() {
+      const box = this.$refs.proofreadThinking
+      if (box) {
+        box.scrollTop = box.scrollHeight
+      }
+    },
+
+    showIssueTip(event, issue) {
+      if (this.tip.pinned && this.tip.issue?.id !== issue.id) {
+        return
+      }
+      clearTimeout(this.tipTimer)
+      const rect = event.currentTarget.getBoundingClientRect()
+      const width = 340
+      const left = Math.min(
+        Math.max(rect.left + rect.width / 2 - width / 2, 12),
+        Math.max(12, window.innerWidth - width - 12)
+      )
+      const above = rect.top > 260
+      this.tip = {
+        issue,
+        x: left,
+        y: above ? rect.top - 10 : rect.bottom + 10,
+        above,
+        pinned: false
+      }
+    },
+
+    pinIssueTip(event, issue) {
+      if (this.tip.pinned && this.tip.issue?.id === issue.id) {
+        this.closeTip()
+        return
+      }
+      this.showIssueTip(event, issue)
+      this.tip.pinned = true
+    },
+
+    keepTip() {
+      clearTimeout(this.tipTimer)
+    },
+
+    scheduleHideTip() {
+      if (this.tip.pinned) {
+        return
+      }
+      clearTimeout(this.tipTimer)
+      this.tipTimer = setTimeout(() => this.closeTip(), 180)
+    },
+
+    closeTip() {
+      clearTimeout(this.tipTimer)
+      this.tip = { issue: null, x: 0, y: 0, above: false, pinned: false }
+    },
+
+    applyReviewResult(result) {
+      if (result?.chapter && this.activeChapter) {
+        this.activeChapter.content = result.chapter.content
+        this.activeChapter.wordCount = result.chapter.wordCount
+        this.syncChapterInTree(result.chapter)
+      }
+      if (result?.review) {
+        this.issues = result.review.issues ?? []
+        this.undoAvailable = !!result.review.undoAvailable
+      }
+      this.closeTip()
+    },
+
+    async applyIssue(issue) {
+      if (!issue || this.applyingIssueId) {
+        return
+      }
+      this.applyingIssueId = issue.id
+      try {
+        const result = await api.applyIssue(issue.id)
+        this.applyReviewResult(result)
+        this.notify('已采纳，可在工具栏撤销')
+      } catch (error) {
+        this.notify(error.message)
+        if (this.activeChapter) {
+          await this.loadIssues(this.activeChapter.id)
+        }
+      } finally {
+        this.applyingIssueId = null
+      }
+    },
+
+    async ignoreIssue(issue) {
+      if (!issue) {
+        return
+      }
+      try {
+        const review = await api.ignoreIssue(issue.id)
+        this.issues = review?.issues ?? []
+        this.undoAvailable = !!review?.undoAvailable
+        this.closeTip()
+      } catch (error) {
+        this.notify(error.message)
+      }
+    },
+
+    async reopenIssue(issue) {
+      if (!issue) {
+        return
+      }
+      try {
+        const review = await api.reopenIssue(issue.id)
+        this.issues = review?.issues ?? []
+        this.undoAvailable = !!review?.undoAvailable
+        this.notify('已恢复到待处理')
+      } catch (error) {
+        this.notify(error.message)
+        if (this.activeChapter) {
+          await this.loadIssues(this.activeChapter.id)
+        }
+      }
+    },
+
+    async undoProofread() {
+      if (!this.activeChapter || !this.undoAvailable) {
+        return
+      }
+      if (!window.confirm('撤销上一次采纳？正文将恢复到采纳前的状态。')) {
+        return
+      }
+      try {
+        const result = await api.undoChapter(this.activeChapter.id)
+        this.applyReviewResult(result)
+        this.notify('已撤销上一次采纳')
+      } catch (error) {
+        this.notify(error.message)
+        await this.loadIssues(this.activeChapter.id)
+      }
+    },
+
+    severityClass(severity) {
+      if (severity === 'HIGH') {
+        return 'bg-red-100/90 decoration-red-400'
+      }
+      if (severity === 'LOW') {
+        return 'bg-sky-100/80 decoration-sky-400'
+      }
+      return 'bg-amber-100/90 decoration-amber-400'
+    },
+
+    severityChipClass(severity) {
+      if (severity === 'HIGH') {
+        return 'bg-red-50 text-red-700'
+      }
+      if (severity === 'LOW') {
+        return 'bg-sky-50 text-sky-700'
+      }
+      return 'bg-amber-50 text-amber-700'
+    },
+
+    severityLabel(code) {
+      return SEVERITY_LABELS[code] || '中'
+    },
+
+    categoryLabel(code) {
+      return CATEGORY_LABELS[code] || '其他'
+    },
+
+    statusLabel(code) {
+      return STATUS_LABELS[code] || code
     },
 
     openImport() {
@@ -396,6 +901,122 @@ export function versoraApp() {
         this.importError = error.message
       } finally {
         this.importing = false
+      }
+    },
+
+    async openSettings() {
+      this.settingsOpen = true
+      this.settingsError = ''
+      this.modelOptions = []
+      this.settingsLoading = true
+      try {
+        const saved = await api.aiSettings()
+        this.settings = { ...saved, apiKey: '', clearApiKey: false }
+        this.providerDrafts = {
+          [saved.provider]: { baseUrl: saved.baseUrl, model: saved.model }
+        }
+      } catch (error) {
+        this.settingsError = error.message
+      } finally {
+        this.settingsLoading = false
+      }
+    },
+
+    closeSettings() {
+      if (this.settingsSaving) {
+        return
+      }
+      this.settingsOpen = false
+    },
+
+    selectProvider(code) {
+      if (this.settings.provider === code) {
+        return
+      }
+      this.providerDrafts = {
+        ...this.providerDrafts,
+        [this.settings.provider]: { baseUrl: this.settings.baseUrl, model: this.settings.model }
+      }
+      const draft = this.providerDrafts[code]
+      this.settings.provider = code
+      this.settings.providerLabel = code === 'OLLAMA' ? 'Ollama' : 'OpenAI 兼容'
+      this.settings.baseUrl = draft?.baseUrl
+        || (code === 'OLLAMA' ? 'http://localhost:11434' : 'https://api.openai.com/v1')
+      this.settings.model = draft?.model || ''
+      this.modelOptions = []
+      this.settingsError = ''
+    },
+
+    applyPreset(index) {
+      const preset = PROVIDER_PRESETS[index]
+      if (!preset) {
+        return
+      }
+      this.settings.baseUrl = preset.baseUrl
+      this.modelOptions = []
+      this.settingsError = ''
+    },
+
+    async loadModels() {
+      if (this.modelsLoading) {
+        return
+      }
+      this.modelsLoading = true
+      this.settingsError = ''
+      try {
+        const models = await api.aiModels({
+          provider: this.settings.provider,
+          baseUrl: this.settings.baseUrl,
+          apiKey: this.settings.apiKey || null
+        })
+        this.modelOptions = models || []
+        if (!this.modelOptions.length) {
+          this.settingsError = '没有取到模型，请确认服务已启动，或直接手动填写模型名'
+        } else if (!this.settings.model) {
+          this.settings.model = this.modelOptions[0]
+        }
+      } catch (error) {
+        this.modelOptions = []
+        this.settingsError = error.message
+      } finally {
+        this.modelsLoading = false
+      }
+    },
+
+    async saveSettings() {
+      if (this.settingsSaving) {
+        return
+      }
+      const model = (this.settings.model || '').trim()
+      if (!model) {
+        this.settingsError = '模型不能为空'
+        return
+      }
+      this.settingsSaving = true
+      this.settingsError = ''
+      try {
+        const saved = await api.saveAiSettings({
+          provider: this.settings.provider,
+          baseUrl: this.settings.baseUrl,
+          model,
+          temperature: Number(this.settings.temperature),
+          numCtx: Number(this.settings.numCtx),
+          thinking: !!this.settings.thinking,
+          apiKey: this.settings.apiKey ? this.settings.apiKey.trim() : null,
+          clearApiKey: !!this.settings.clearApiKey
+        })
+        this.settings = { ...saved, apiKey: '', clearApiKey: false }
+        try {
+          this.meta = await api.meta()
+        } catch {
+          // 顶栏刷新失败不影响保存结果
+        }
+        this.settingsOpen = false
+        this.notify(`已切换到 ${saved.providerLabel} · ${saved.model}`)
+      } catch (error) {
+        this.settingsError = error.message
+      } finally {
+        this.settingsSaving = false
       }
     },
 

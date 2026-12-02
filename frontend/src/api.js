@@ -19,8 +19,67 @@ async function request(url, options = {}) {
   return payload?.data
 }
 
+/**
+ * POST + SSE：EventSource 不支持请求体，这里用 fetch 流式读取并解析 SSE 帧。
+ */
+async function streamSse(url, body, onEvent, signal) {
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+    body: JSON.stringify(body ?? {}),
+    signal
+  })
+
+  if (!response.ok) {
+    let message = `请求失败 (${response.status})`
+    try {
+      const payload = await response.json()
+      message = payload?.message || message
+    } catch {
+      // 非 JSON 错误体，保留状态码信息
+    }
+    throw new Error(message)
+  }
+  if (!response.body) {
+    throw new Error('当前浏览器不支持流式响应')
+  }
+
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder('utf-8')
+  let buffer = ''
+
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) {
+      break
+    }
+    buffer += decoder.decode(value, { stream: true })
+    const frames = buffer.split(/\r?\n\r?\n/)
+    buffer = frames.pop() ?? ''
+    for (const frame of frames) {
+      const data = frame
+        .split(/\r?\n/)
+        .filter((line) => line.startsWith('data:'))
+        .map((line) => line.slice(5).trim())
+        .join('\n')
+      if (!data) {
+        continue
+      }
+      try {
+        onEvent(JSON.parse(data))
+      } catch {
+        // 跳过无法解析的心跳/注释帧
+      }
+    }
+  }
+}
+
 export const api = {
   meta: () => request('/api/meta'),
+
+  aiSettings: () => request('/api/ai/settings'),
+  saveAiSettings: (body) => request('/api/ai/settings', { method: 'PUT', body: JSON.stringify(body) }),
+  aiModels: (body) => request('/api/ai/models', { method: 'POST', body: JSON.stringify(body) }),
 
   listBooks: () => request('/api/books'),
   createBook: (body) => request('/api/books', { method: 'POST', body: JSON.stringify(body) }),
@@ -36,6 +95,24 @@ export const api = {
   deleteChapter: (id) => request(`/api/chapters/${id}`, { method: 'DELETE' }),
 
   chatHistory: (chapterId) => request(`/api/chat/history?chapterId=${encodeURIComponent(chapterId)}`),
+
+  listIssues: (chapterId) => request(`/api/chapters/${chapterId}/issues`),
+  proofread: (chapterId, onEvent, signal) =>
+    streamSse(`/api/chapters/${chapterId}/proofread`, {}, onEvent, signal),
+  applyIssue: (issueId) =>
+    request(`/api/chapter-issues/${issueId}/apply`, { method: 'POST' }),
+  ignoreIssue: (issueId) =>
+    request(`/api/chapter-issues/${issueId}/status`, {
+      method: 'PUT',
+      body: JSON.stringify({ status: 'IGNORED' })
+    }),
+  reopenIssue: (issueId) =>
+    request(`/api/chapter-issues/${issueId}/status`, {
+      method: 'PUT',
+      body: JSON.stringify({ status: 'OPEN' })
+    }),
+  undoChapter: (chapterId) =>
+    request(`/api/chapters/${chapterId}/undo`, { method: 'POST' }),
 
   previewImport: (file, options = {}) => {
     const form = new FormData()
@@ -56,57 +133,5 @@ export const api = {
     return request('/api/import/commit', { method: 'POST', body: form })
   },
 
-  /**
-   * POST + SSE：EventSource 不支持请求体，这里用 fetch 流式读取并解析 SSE 帧。
-   */
-  streamChat: async (body, onEvent) => {
-    const response = await fetch('/api/chat/stream', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-      body: JSON.stringify(body)
-    })
-
-    if (!response.ok) {
-      let message = `请求失败 (${response.status})`
-      try {
-        const payload = await response.json()
-        message = payload?.message || message
-      } catch {
-        // 非 JSON 错误体，保留状态码信息
-      }
-      throw new Error(message)
-    }
-    if (!response.body) {
-      throw new Error('当前浏览器不支持流式响应')
-    }
-
-    const reader = response.body.getReader()
-    const decoder = new TextDecoder('utf-8')
-    let buffer = ''
-
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) {
-        break
-      }
-      buffer += decoder.decode(value, { stream: true })
-      const frames = buffer.split(/\r?\n\r?\n/)
-      buffer = frames.pop() ?? ''
-      for (const frame of frames) {
-        const data = frame
-          .split(/\r?\n/)
-          .filter((line) => line.startsWith('data:'))
-          .map((line) => line.slice(5).trim())
-          .join('\n')
-        if (!data) {
-          continue
-        }
-        try {
-          onEvent(JSON.parse(data))
-        } catch {
-          // 跳过无法解析的心跳/注释帧
-        }
-      }
-    }
-  }
+  streamChat: (body, onEvent, signal) => streamSse('/api/chat/stream', body, onEvent, signal)
 }

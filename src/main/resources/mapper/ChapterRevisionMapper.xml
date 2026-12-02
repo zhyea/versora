@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.versora.review.ChapterRevisionMapper">
+
+    <resultMap id="revisionMap" type="com.versora.review.ChapterRevision">
+        <id property="id" column="id"/>
+        <result property="chapterId" column="chapter_id"/>
+        <result property="contentBefore" column="content_before"/>
+        <result property="contentAfter" column="content_after"/>
+        <result property="source" column="source"/>
+        <result property="issueId" column="issue_id"/>
+        <result property="createdAt" column="created_at"/>
+    </resultMap>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id" keyColumn="id">
+        INSERT INTO chapter_revision (chapter_id, content_before, content_after, source, issue_id, created_at)
+        VALUES (#{chapterId}, #{contentBefore}, #{contentAfter}, #{source}, #{issueId}, CURRENT_TIMESTAMP)
+    </insert>
+
+    <select id="findLatestByChapterId" resultMap="revisionMap">
+        SELECT id, chapter_id, content_before, content_after, source, issue_id, created_at
+        FROM chapter_revision
+        WHERE chapter_id = #{chapterId}
+        ORDER BY id DESC
+        LIMIT 1
+    </select>
+
+    <delete id="deleteById">
+        DELETE FROM chapter_revision WHERE id = #{id}
+    </delete>
+
+    <select id="countByChapterId" resultType="int">
+        SELECT COUNT(*) FROM chapter_revision WHERE chapter_id = #{chapterId}
+    </select>
+</mapper>

@@ -8,6 +8,7 @@ import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
@@ -27,6 +28,14 @@ public class GlobalExceptionHandler {
                 ? "参数校验失败"
                 : fieldError.getField() + ": " + fieldError.getDefaultMessage();
         return ResponseEntity.badRequest().body(ApiResponse.fail(400, message));
+    }
+
+    /** 静态资源 / 未暴露的 actuator 端点：属正常 404，不能按未处理异常记 ERROR，更不能回 500。 */
+    @ExceptionHandler(NoResourceFoundException.class)
+    public ResponseEntity<ApiResponse<Void>> handleNoResource(NoResourceFoundException e) {
+        log.debug("资源不存在: {} {}", e.getHttpMethod(), e.getResourcePath());
+        return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                .body(ApiResponse.fail(404, "资源不存在：" + e.getResourcePath()));
     }
 
     @ExceptionHandler(Exception.class)

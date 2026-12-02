@@ -6,7 +6,7 @@
   <title>Versora · AI 图书编辑工作台</title>
 </head>
 <body class="h-full overflow-hidden bg-stone-100 font-sans text-stone-800 antialiased">
-<div x-data="versoraApp()" x-init="init()" class="flex h-screen flex-col">
+<div x-data="versoraApp()" x-init="init()" @keydown.escape.window="closeTip()" class="flex h-screen flex-col">
 
   <!-- 顶栏 -->
   <header class="flex h-14 shrink-0 items-center justify-between border-b border-stone-200 bg-white px-5">
@@ -18,12 +18,19 @@
       </div>
     </div>
     <div class="flex items-center gap-3">
-      <span class="flex items-center gap-1.5 rounded-full border border-stone-200 px-2.5 py-1 text-[11px] text-stone-500">
+      <button type="button" @click="openSettings()" title="模型设置"
+              class="group flex items-center gap-1.5 rounded-full border border-stone-200 px-2.5 py-1 text-[11px] text-stone-500 transition hover:border-stone-300 hover:bg-stone-50 hover:text-stone-700">
         <span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
-        <span x-text="meta.model"></span>
+        <span x-text="meta.providerLabel || 'Ollama'"></span>
         <span class="text-stone-300">·</span>
-        <span>ollama</span>
-      </span>
+        <span class="max-w-[160px] truncate" x-text="meta.model"></span>
+        <svg class="h-3.5 w-3.5 text-stone-400 transition group-hover:text-stone-600"
+             viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+          <circle cx="12" cy="12" r="3"/>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"
+                stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </button>
       <button type="button" @click="openImport()"
               class="rounded-md border border-stone-300 px-3 py-1.5 text-xs font-medium text-stone-700 transition hover:bg-stone-50">
         导入书稿
@@ -121,6 +128,19 @@
               <input x-model="activeChapter.title" @change="saveChapter()"
                      class="mt-0.5 w-full border-0 bg-transparent p-0 text-[15px] font-medium text-stone-900 focus:outline-none" />
             </div>
+            <div class="flex shrink-0 items-center rounded-md border border-stone-200 bg-stone-50 p-0.5 text-[11px]">
+              <button type="button" @click="setViewMode('edit')"
+                      class="rounded px-2 py-1 transition"
+                      :class="viewMode === 'edit' ? 'bg-white text-stone-900 shadow-sm' : 'text-stone-500 hover:text-stone-800'">编辑</button>
+              <button type="button" @click="setViewMode('review')"
+                      class="flex items-center gap-1 rounded px-2 py-1 transition"
+                      :class="viewMode === 'review' ? 'bg-white text-stone-900 shadow-sm' : 'text-stone-500 hover:text-stone-800'">
+                审阅
+                <span x-show="openIssueCount" x-cloak
+                      class="rounded-full bg-amber-100 px-1.5 text-[10px] tabular-nums text-amber-700"
+                      x-text="openIssueCount"></span>
+              </button>
+            </div>
             <div class="flex shrink-0 items-center gap-3 text-[11px] text-stone-400">
               <span x-text="wordCount + ' 字'"></span>
               <span class="h-3 w-px bg-stone-200"></span>
@@ -140,7 +160,7 @@
             </div>
           </div>
 
-          <div class="min-h-0 flex-1 overflow-hidden">
+          <div x-show="viewMode === 'edit'" class="min-h-0 flex-1 overflow-hidden">
             <div class="mx-auto h-full max-w-3xl px-8 py-8">
               <textarea x-model="activeChapter.content"
                         @input.debounce.1200ms="saveChapter()"
@@ -150,6 +170,90 @@
                         class="h-full w-full resize-none border-0 bg-transparent p-0 font-serif text-[16px] leading-8 text-stone-800 placeholder:text-stone-300 focus:outline-none"></textarea>
             </div>
           </div>
+
+          <div x-show="viewMode === 'review'" x-cloak class="min-h-0 flex-1 overflow-y-auto">
+            <div class="mx-auto max-w-3xl px-8 py-6">
+
+              <div class="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-stone-200 bg-white px-4 py-3">
+                <div class="min-w-0">
+                  <p class="text-[12px] text-stone-600">
+                    <span x-show="!issues.length && !proofreading">还没有校对结果</span>
+                    <span x-show="issues.length || proofreading" x-cloak>
+                      <span x-text="openIssueCount + ' 条待处理'"></span>
+                      <span x-show="handledIssues.length" x-cloak x-text="' · ' + handledIssues.length + ' 条已处理'"></span>
+                      <span x-show="staleIssueCount" x-cloak class="text-stone-400" x-text="' · ' + staleIssueCount + ' 条已失效'"></span>
+                    </span>
+                  </p>
+                  <p class="mt-0.5 text-[11px] text-stone-400">悬停高亮查看修改意见，点击可固定卡片</p>
+                </div>
+                <div class="flex shrink-0 items-center gap-2">
+                  <button type="button" x-show="undoAvailable" x-cloak @click="undoProofread()"
+                          class="rounded-md border border-stone-200 px-2.5 py-1.5 text-[11px] text-stone-600 transition hover:bg-stone-50">
+                    撤销上次采纳
+                  </button>
+                  <button type="button" @click="proofreading ? stopProofread() : proofreadChapter()"
+                          :disabled="streaming"
+                          class="rounded-md px-3 py-1.5 text-[11px] font-medium transition disabled:cursor-not-allowed disabled:opacity-40"
+                          :class="proofreading ? 'bg-stone-200 text-stone-700 hover:bg-stone-300' : 'bg-stone-900 text-white hover:bg-stone-700'"
+                          x-text="proofreading ? '停止校对' : (issues.length ? '重新校对' : '开始校对')"></button>
+                </div>
+              </div>
+
+              <div x-show="proofreadError" x-cloak x-text="proofreadError"
+                   class="mb-4 rounded-md bg-red-50 px-3 py-2 text-[12px] leading-5 text-red-700"></div>
+
+              <div x-show="proofreading" x-cloak class="mb-5 overflow-hidden rounded-lg border border-stone-200 bg-white">
+                <div class="flex items-center gap-2 px-4 py-3 text-[12px] text-stone-600">
+                  <span class="h-3.5 w-3.5 animate-spin rounded-full border-2 border-stone-200 border-t-stone-700"></span>
+                  <span>正在校对</span>
+                  <span class="text-stone-400" x-text="'· 已等待 ' + proofreadSeconds + 's'"></span>
+                  <span class="ml-auto truncate text-stone-400" x-text="proofreadProgress"></span>
+                </div>
+                <div x-show="proofreadThinking" x-cloak class="border-t border-stone-100">
+                  <button type="button" @click="proofreadShowThinking = !proofreadShowThinking"
+                          class="flex w-full items-center justify-between px-4 py-1.5 text-[11px] text-stone-500 transition hover:bg-stone-50">
+                    <span x-text="'思考过程 · ' + proofreadThinking.length + ' 字'"></span>
+                    <span class="text-stone-400" x-text="proofreadShowThinking ? '收起' : '展开'"></span>
+                  </button>
+                  <div x-show="proofreadShowThinking" x-ref="proofreadThinking"
+                       class="max-h-40 overflow-y-auto whitespace-pre-wrap border-t border-stone-100 px-4 py-2 font-mono text-[11px] leading-5 text-stone-500"
+                       x-text="proofreadThinking"></div>
+                </div>
+              </div>
+
+              <div x-show="!proofreading && !issues.length" x-cloak
+                   class="mb-5 rounded-lg border border-dashed border-stone-300 bg-white px-6 py-8 text-center">
+                <p class="text-[13px] text-stone-500">还没有校对意见</p>
+                <p class="mt-1 text-[11px] leading-5 text-stone-400">点「开始校对」，模型会找出可能出错的地方，并在正文里高亮。</p>
+              </div>
+
+              <div x-show="reviewSegments.length" x-cloak data-review-text="1"
+                   class="whitespace-pre-wrap font-serif text-[16px] leading-8 text-stone-800"><template x-for="(segment, index) in reviewSegments" :key="index"><mark class="rounded-sm text-inherit" data-review-mark="1" :class="segment.issue ? severityClass(segment.issue.severity) + ' cursor-help px-0.5 underline decoration-2 underline-offset-4' : 'bg-transparent'" @mouseenter="segment.issue && showIssueTip($event, segment.issue)" @mouseleave="segment.issue && scheduleHideTip()" @click="segment.issue && pinIssueTip($event, segment.issue)"><span x-text="segment.text"></span></mark></template></div>
+
+              <div x-show="handledIssues.length" x-cloak class="mt-8 border-t border-stone-200 pt-4">
+                <button type="button" @click="showHandled = !showHandled"
+                        class="text-[11px] text-stone-400 transition hover:text-stone-700"
+                        x-text="(showHandled ? '收起' : '查看') + '已处理 ' + handledIssues.length + ' 条'"></button>
+                <ul x-show="showHandled" x-cloak class="mt-2 space-y-1.5">
+                  <template x-for="issue in handledIssues" :key="issue.id">
+                    <li class="flex items-start gap-2 rounded-md border border-stone-200 bg-white px-3 py-2">
+                      <span class="mt-0.5 shrink-0 rounded px-1.5 py-0.5 text-[10px]"
+                            :class="issue.status === 'APPLIED' ? 'bg-emerald-50 text-emerald-700' : 'bg-stone-100 text-stone-500'"
+                            x-text="statusLabel(issue.status)"></span>
+                      <span class="min-w-0 flex-1">
+                        <span class="block truncate text-[12px] text-stone-600" x-text="issue.quote"></span>
+                        <span class="block truncate text-[11px] text-stone-400" x-text="'→ ' + issue.suggestion"></span>
+                      </span>
+                      <button type="button" x-show="issue.status === 'IGNORED'" @click="reopenIssue(issue)"
+                              class="shrink-0 text-[11px] text-indigo-600 transition hover:text-indigo-800">恢复</button>
+                    </li>
+                  </template>
+                </ul>
+              </div>
+
+            </div>
+          </div>
+
         </div>
       </template>
 
@@ -189,6 +293,13 @@
       </div>
 
       <div x-ref="chatBox" class="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4">
+        <div x-show="!messages.length" class="px-1 py-6">
+          <p class="text-xs leading-6 text-stone-400">
+            选中章节后选一个模式，写下你的要求。<br />
+            比如「这章节奏偏慢，压缩前两段」。
+          </p>
+        </div>
+
         <template x-for="(message, index) in messages" :key="index">
           <div>
             <template x-if="message.role === 'user'">
@@ -201,12 +312,37 @@
 
             <template x-if="message.role !== 'user'">
               <div>
+                <div x-show="message.thinking" x-cloak
+                     class="mb-2 overflow-hidden rounded-md border border-stone-200 bg-stone-50">
+                  <button type="button" @click="message.showThinking = !message.showThinking"
+                          class="flex w-full items-center justify-between px-2.5 py-1.5 text-[11px] text-stone-500 transition hover:bg-stone-100">
+                    <span class="flex items-center gap-1.5">
+                      <span class="h-1.5 w-1.5 rounded-full bg-amber-400"
+                            :class="streaming && index === messages.length - 1 && !message.content ? 'animate-pulse' : ''"></span>
+                      <span>思考过程</span>
+                      <span class="text-stone-400" x-text="'· ' + message.thinking.length + ' 字'"></span>
+                    </span>
+                    <span class="text-stone-400" x-text="message.showThinking ? '收起' : '展开'"></span>
+                  </button>
+                  <div x-show="message.showThinking"
+                       :data-thinking-scroll="streaming && index === messages.length - 1 ? '1' : null"
+                       class="max-h-60 overflow-y-auto whitespace-pre-wrap border-t border-stone-200 px-2.5 py-2 font-mono text-[11px] leading-5 text-stone-500"
+                       x-text="message.thinking"></div>
+                </div>
+
+                <div x-show="streaming && index === messages.length - 1 && !message.content && !message.thinking"
+                     class="flex items-center gap-2 py-1 text-[12px] text-stone-400">
+                  <span class="h-3 w-3 animate-spin rounded-full border border-stone-300 border-t-stone-600"></span>
+                  <span x-text="'模型正在思考… 已等待 ' + waitSeconds + 's'"></span>
+                </div>
+
                 <div class="text-[13px] leading-7 text-stone-700">
                   <span class="whitespace-pre-wrap" x-text="message.content"></span><span
                     x-show="streaming && index === messages.length - 1"
                     class="ml-0.5 inline-block h-3.5 w-[2px] animate-pulse bg-stone-400 align-middle"></span>
                 </div>
-                <div x-show="!streaming && message.content" class="mt-1.5 flex items-center gap-3">
+                <div x-show="message.content && !(streaming && index === messages.length - 1)"
+                     class="mt-1.5 flex items-center gap-3">
                   <button type="button" @click="applyToChapter(message)"
                           class="text-[11px] font-medium text-indigo-600 transition hover:text-indigo-800">
                     替换正文
@@ -220,13 +356,6 @@
             </template>
           </div>
         </template>
-
-        <div x-show="!messages.length" class="px-1 py-6">
-          <p class="text-xs leading-6 text-stone-400">
-            选中章节后选一个模式，写下你的要求。<br />
-            比如「这章节奏偏慢，压缩前两段」。
-          </p>
-        </div>
       </div>
 
       <div class="shrink-0 border-t border-stone-100 p-3">
@@ -240,11 +369,11 @@
           <span class="text-[11px] text-stone-400">
             当前模式：<span class="text-stone-600" x-text="modeLabel"></span>
           </span>
-          <button type="button" @click="send()"
-                  :disabled="streaming || !instruction.trim() || !activeChapter"
-                  class="rounded-md bg-stone-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-stone-700 disabled:cursor-not-allowed disabled:bg-stone-300">
-            发送
-          </button>
+          <button type="button" @click="streaming ? stop() : send()"
+                  :disabled="!activeChapter || (!streaming && !instruction.trim())"
+                  class="rounded-md px-3 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:bg-stone-300 disabled:text-stone-500"
+                  :class="streaming ? 'bg-stone-200 text-stone-700 hover:bg-stone-300' : 'bg-stone-900 text-white hover:bg-stone-700'"
+                  x-text="streaming ? '停止' : '发送'"></button>
         </div>
       </div>
     </aside>
@@ -394,6 +523,180 @@
       </div>
     </div>
   </div>
+
+  <!-- 模型设置抽屉 -->
+  <div x-show="settingsOpen" x-cloak x-transition.opacity
+       class="fixed inset-0 z-40 bg-stone-900/25" @click="closeSettings()"></div>
+  <aside x-show="settingsOpen" x-cloak
+         x-transition:enter="transition ease-out duration-200"
+         x-transition:enter-start="translate-x-full"
+         x-transition:enter-end="translate-x-0"
+         x-transition:leave="transition ease-in duration-150"
+         x-transition:leave-start="translate-x-0"
+         x-transition:leave-end="translate-x-full"
+         class="fixed inset-y-0 right-0 z-50 flex w-[440px] max-w-full flex-col border-l border-stone-200 bg-white shadow-2xl">
+    <div class="flex shrink-0 items-start justify-between border-b border-stone-100 px-5 py-4">
+      <div>
+        <h2 class="text-sm font-semibold text-stone-900">模型设置</h2>
+        <p class="mt-0.5 text-[11px] text-stone-400">选择供应商与模型，保存后立即用于下一轮编辑</p>
+      </div>
+      <button type="button" @click="closeSettings()"
+              class="flex h-7 w-7 items-center justify-center rounded text-stone-400 transition hover:bg-stone-100 hover:text-stone-900">×</button>
+    </div>
+
+    <div class="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
+      <div>
+        <span class="mb-1.5 block text-[11px] font-medium text-stone-500">供应商</span>
+        <div class="grid grid-cols-2 gap-2">
+          <template x-for="item in providers" :key="item.code">
+            <button type="button" @click="selectProvider(item.code)"
+                    class="rounded-md border px-3 py-2 text-xs transition"
+                    :class="settings.provider === item.code
+                      ? 'border-stone-900 bg-stone-900 text-white'
+                      : 'border-stone-200 text-stone-600 hover:bg-stone-50'"
+                    x-text="item.label"></button>
+          </template>
+        </div>
+      </div>
+
+      <label x-show="settings.provider === 'OPENAI_COMPATIBLE'" x-cloak class="block">
+        <span class="mb-1.5 block text-[11px] font-medium text-stone-500">快速预设</span>
+        <select @change="applyPreset(Number($event.target.value))"
+                class="w-full rounded-md border border-stone-300 bg-white px-3 py-2 text-sm text-stone-800 focus:border-stone-900 focus:outline-none">
+          <option value="-1">选择供应商，自动填入服务地址</option>
+          <template x-for="(preset, index) in providerPresets" :key="preset.label">
+            <option :value="index" x-text="preset.label"></option>
+          </template>
+        </select>
+      </label>
+
+      <label class="block">
+        <span class="mb-1.5 block text-[11px] font-medium text-stone-500">服务地址</span>
+        <input x-model="settings.baseUrl"
+               :placeholder="settings.provider === 'OLLAMA' ? 'http://localhost:11434' : 'https://api.example.com/v1'"
+               spellcheck="false"
+               class="w-full rounded-md border border-stone-300 px-3 py-2 font-mono text-[12px] text-stone-800 placeholder:text-stone-300 focus:border-stone-900 focus:outline-none" />
+        <span class="mt-1 block text-[11px] leading-5 text-stone-400"
+              x-text="settings.provider === 'OLLAMA'
+                ? 'Ollama 原生 /api/chat，直连本机或局域网实例'
+                : 'OpenAI 兼容协议；可只填域名，也可填到 /v1'"></span>
+      </label>
+
+      <label x-show="settings.provider === 'OPENAI_COMPATIBLE'" x-cloak class="block">
+        <span class="mb-1.5 block text-[11px] font-medium text-stone-500">API Key</span>
+        <input type="password" x-model="settings.apiKey" autocomplete="new-password" spellcheck="false"
+               :placeholder="settings.hasApiKey ? '已保存，留空则保持不变' : '本地服务或免鉴权代理可留空'"
+               class="w-full rounded-md border border-stone-300 px-3 py-2 font-mono text-[12px] text-stone-800 placeholder:font-sans placeholder:text-stone-300 focus:border-stone-900 focus:outline-none" />
+        <label x-show="settings.hasApiKey" x-cloak
+               class="mt-1.5 flex cursor-pointer items-center gap-1.5 text-[11px] text-stone-500">
+          <input type="checkbox" x-model="settings.clearApiKey"
+                 class="h-3 w-3 rounded border-stone-300 accent-stone-900" />
+          清除已保存的 Key
+        </label>
+      </label>
+
+      <div>
+        <span class="mb-1.5 block text-[11px] font-medium text-stone-500">模型</span>
+        <div class="flex gap-2">
+          <input x-model="settings.model" list="ai-model-options" spellcheck="false"
+                 placeholder="如 qwen3.8:27b / deepseek-chat"
+                 class="min-w-0 flex-1 rounded-md border border-stone-300 px-3 py-2 font-mono text-[12px] text-stone-800 placeholder:font-sans placeholder:text-stone-300 focus:border-stone-900 focus:outline-none" />
+          <button type="button" @click="loadModels()"
+                  :disabled="modelsLoading || settingsLoading"
+                  class="shrink-0 rounded-md border border-stone-300 px-3 py-2 text-xs text-stone-600 transition hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-40"
+                  x-text="modelsLoading ? '拉取中…' : '拉取列表'"></button>
+        </div>
+        <datalist id="ai-model-options">
+          <template x-for="name in modelOptions" :key="name">
+            <option :value="name"></option>
+          </template>
+        </datalist>
+        <span x-show="modelOptions.length" x-cloak class="mt-1 block text-[11px] text-stone-400"
+              x-text="'已发现 ' + modelOptions.length + ' 个模型，可直接输入筛选'"></span>
+      </div>
+
+      <div class="grid grid-cols-2 gap-3">
+        <label class="block"
+               :class="settings.provider === 'OPENAI_COMPATIBLE' ? 'col-span-2' : ''">
+          <span class="mb-1.5 block text-[11px] font-medium text-stone-500">温度</span>
+          <input type="number" x-model.number="settings.temperature" min="0" max="2" step="0.1"
+                 class="w-full rounded-md border border-stone-300 px-3 py-2 text-sm tabular-nums focus:border-stone-900 focus:outline-none" />
+        </label>
+        <label x-show="settings.provider === 'OLLAMA'" x-cloak class="block">
+          <span class="mb-1.5 block text-[11px] font-medium text-stone-500">上下文长度</span>
+          <input type="number" x-model.number="settings.numCtx" min="512" max="1048576" step="512"
+                 class="w-full rounded-md border border-stone-300 px-3 py-2 text-sm tabular-nums focus:border-stone-900 focus:outline-none" />
+        </label>
+      </div>
+
+      <label class="flex cursor-pointer items-start justify-between gap-3 rounded-md border border-stone-200 px-3 py-2.5">
+        <span>
+          <span class="block text-xs text-stone-700">显示思考过程</span>
+          <span class="mt-0.5 block text-[11px] leading-5 text-stone-400"
+                x-text="settings.provider === 'OPENAI_COMPATIBLE'
+                  ? '透传 reasoning_content（DeepSeek / OpenRouter 等推理模型）'
+                  : 'Ollama 原生 think 参数；不支持思考的模型请关闭'"></span>
+        </span>
+        <input type="checkbox" x-model="settings.thinking"
+               class="mt-0.5 h-4 w-4 shrink-0 rounded border-stone-300 accent-stone-900" />
+      </label>
+
+      <div x-show="settingsError" x-cloak x-text="settingsError"
+           class="rounded-md bg-red-50 px-3 py-2 text-[12px] leading-5 text-red-700"></div>
+    </div>
+
+    <div class="flex shrink-0 items-center justify-between border-t border-stone-100 px-5 py-3">
+      <span class="text-[11px] text-stone-400"
+            x-text="settingsLoading ? '读取中…' : settingsUpdatedLabel"></span>
+      <div class="flex gap-2">
+        <button type="button" @click="closeSettings()" :disabled="settingsSaving"
+                class="rounded-md border border-stone-200 px-3 py-1.5 text-xs text-stone-600 transition hover:bg-stone-50 disabled:opacity-40">
+          取消
+        </button>
+        <button type="button" @click="saveSettings()" :disabled="settingsLoading || settingsSaving"
+                class="rounded-md bg-stone-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-stone-700 disabled:cursor-not-allowed disabled:bg-stone-300"
+                x-text="settingsSaving ? '保存中…' : '保存并使用'"></button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- 校对意见浮层 -->
+  <template x-if="tip.issue">
+    <div data-issue-tip="1"
+         @mouseenter="keepTip()" @mouseleave="scheduleHideTip()" @click.stop
+         class="fixed z-[60] rounded-lg border border-stone-200 bg-white p-3 shadow-xl"
+         :style="tipStyle">
+      <div class="flex items-start justify-between gap-2">
+        <div class="flex items-center gap-1.5 text-[11px]">
+          <span class="rounded px-1.5 py-0.5 font-medium"
+                :class="severityChipClass(tip.issue.severity)"
+                x-text="severityLabel(tip.issue.severity)"></span>
+          <span class="text-stone-500" x-text="categoryLabel(tip.issue.category)"></span>
+        </div>
+        <button type="button" @click="closeTip()"
+                class="-mr-1 -mt-1 flex h-5 w-5 items-center justify-center rounded text-stone-400 transition hover:bg-stone-100 hover:text-stone-700">×</button>
+      </div>
+      <div class="mt-2 space-y-1 text-[12px] leading-5">
+        <p class="text-[10px] uppercase tracking-widest text-stone-400">原文</p>
+        <p class="rounded bg-stone-50 px-2 py-1 text-stone-500 line-through decoration-red-300 decoration-2"
+           x-text="tip.issue.quote"></p>
+        <p class="pt-1 text-[10px] uppercase tracking-widest text-stone-400">建议</p>
+        <p class="rounded bg-emerald-50 px-2 py-1 text-emerald-800"
+           x-text="tip.issue.suggestion"></p>
+        <p x-show="tip.issue.reason" class="pt-1 text-stone-500" x-text="tip.issue.reason"></p>
+      </div>
+      <div class="mt-2.5 flex items-center justify-end gap-2">
+        <button type="button" @click.stop="ignoreIssue(tip.issue)"
+                class="rounded-md border border-stone-200 px-2.5 py-1 text-[11px] text-stone-600 transition hover:bg-stone-50">
+          忽略
+        </button>
+        <button type="button" @click.stop="applyIssue(tip.issue)"
+                :disabled="applyingIssueId === tip.issue.id"
+                class="rounded-md bg-stone-900 px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-stone-700 disabled:opacity-50"
+                x-text="applyingIssueId === tip.issue.id ? '采纳中…' : '采纳'"></button>
+      </div>
+    </div>
+  </template>
 
   <!-- 轻提示 -->
   <div x-show="toast" x-cloak x-transition.opacity

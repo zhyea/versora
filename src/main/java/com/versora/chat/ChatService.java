@@ -109,8 +109,15 @@ public class ChatService {
                     if (closed.get()) {
                         return;
                     }
-                    answer.append(chunk);
-                    if (!send(emitter, new StreamEvent("delta", chunk, session.getId(), null))) {
+                    if (chunk.isThinking()) {
+                        if (!send(emitter, new StreamEvent("thinking", chunk.text(), session.getId(), null))) {
+                            closed.set(true);
+                            dispose.run();
+                        }
+                        return;
+                    }
+                    answer.append(chunk.text());
+                    if (!send(emitter, new StreamEvent("delta", chunk.text(), session.getId(), null))) {
                         closed.set(true);
                         dispose.run();
                     }

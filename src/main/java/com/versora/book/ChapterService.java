@@ -85,6 +85,19 @@ public class ChapterService {
         bookMapper.touch(chapter.getBookId());
     }
 
+    /**
+     * 只改正文，供校对采纳 / 撤销使用；标题、序号、状态保持不变。
+     */
+    @Transactional
+    public ChapterDto updateContent(Long id, String content) {
+        Chapter chapter = requireChapter(id);
+        chapter.setContent(content == null ? "" : content);
+        chapter.setWordCount(TextMetrics.countChars(chapter.getContent()));
+        chapterMapper.update(chapter);
+        bookMapper.touch(chapter.getBookId());
+        return toDto(chapterMapper.findById(id), true);
+    }
+
     private static ChapterDto toDto(Chapter chapter, boolean withContent) {
         return new ChapterDto(
                 chapter.getId(),

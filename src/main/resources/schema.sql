@@ -49,3 +49,49 @@ CREATE TABLE IF NOT EXISTS chat_message (
 );
 
 CREATE INDEX IF NOT EXISTS idx_chat_message_session ON chat_message (session_id, id);
+
+-- 模型供应商配置：单行表（id 固定为 1），由 AiProviderConfigService 首次启动时用 application.yml 的值播种
+CREATE TABLE IF NOT EXISTS ai_setting (
+    id           INT PRIMARY KEY,
+    provider     VARCHAR(32)   NOT NULL DEFAULT 'OLLAMA',
+    base_url     VARCHAR(500)  NOT NULL,
+    api_key      VARCHAR(1000),
+    model        VARCHAR(200)  NOT NULL,
+    temperature  DOUBLE        NOT NULL DEFAULT 0.7,
+    num_ctx      INT           NOT NULL DEFAULT 32768,
+    thinking     BOOLEAN       NOT NULL DEFAULT TRUE,
+    updated_at   TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 校对意见：quote_text 是正文里的真实片段，offsets 为 UTF-16 下标（与 JS slice 一致）
+CREATE TABLE IF NOT EXISTS chapter_issue (
+    id           BIGINT AUTO_INCREMENT PRIMARY KEY,
+    chapter_id   BIGINT        NOT NULL,
+    quote_text   VARCHAR(400)  NOT NULL,
+    start_offset INT           NOT NULL DEFAULT 0,
+    end_offset   INT           NOT NULL DEFAULT 0,
+    category     VARCHAR(20)   NOT NULL DEFAULT 'OTHER',
+    severity     VARCHAR(10)   NOT NULL DEFAULT 'MEDIUM',
+    suggestion   VARCHAR(2000),
+    reason       VARCHAR(1000),
+    status       VARCHAR(16)   NOT NULL DEFAULT 'OPEN',
+    created_at   TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at   TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_chapter_issue_chapter FOREIGN KEY (chapter_id) REFERENCES chapter (id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_chapter_issue_chapter ON chapter_issue (chapter_id, status);
+
+-- 正文快照：每采纳一条意见写一条，撤销按最近一条回滚
+CREATE TABLE IF NOT EXISTS chapter_revision (
+    id             BIGINT AUTO_INCREMENT PRIMARY KEY,
+    chapter_id     BIGINT      NOT NULL,
+    content_before CLOB        NOT NULL,
+    content_after  CLOB        NOT NULL,
+    source         VARCHAR(20) NOT NULL DEFAULT 'PROOFREAD',
+    issue_id       BIGINT,
+    created_at     TIMESTAMP   NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_chapter_revision_chapter FOREIGN KEY (chapter_id) REFERENCES chapter (id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_chapter_revision_chapter ON chapter_revision (chapter_id, id);

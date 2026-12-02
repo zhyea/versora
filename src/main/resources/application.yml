@@ -54,6 +54,8 @@ management:
 versora:
   version: 0.1.0
   ai:
+    # 是否向模型请求思考过程（前端以「思考过程」折叠区展示）。不支持思考的模型改 false。
+    thinking: true
     # 携带的历史对话条数上限
     history-limit: 12
     # 单次送入模型的章节正文上限（字符），超出则截断
@@ -64,3 +66,5 @@ versora:
 logging:
   level:
     com.versora: INFO
+    # 排查思考流 / 请求参数时临时打开：com.versora.ai: DEBUG
+

@@ -1,13 +1,13 @@
 # Versora
 
-AI 图书编辑工作台：书稿 import（TXT/Markdown 自动拆章）、逐章编辑、基于本机 Ollama 的流式编辑助手。
+AI 图书编辑工作台：书稿 import（TXT/Markdown 自动拆章）、逐章编辑、可切换模型供应商的流式编辑助手。
 
 ## 技术栈
 
 | 层 | 选型 |
 |---|---|
 | 后端 | Spring Boot 4.2.0 · Java 25 · Spring MVC |
-| AI | Spring AI 2.1.0 · `spring-ai-starter-model-ollama` |
+| AI | Ollama 原生 `/api/chat` + OpenAI 兼容 `/chat/completions`（JDK HttpClient 直读流） |
 | 持久化 | H2 文件库 + MyBatis（XML Mapper） |
 | 前端 | Vite 8 · Tailwind CSS 4 · Alpine.js 3（无框架组件） |
 | 流式 | SSE（`SseEmitter`）+ fetch 流式读取 |
@@ -22,7 +22,7 @@ versora/
 │   ├── vite.config.js
 │   └── src/{main.js, app.js, api.js, style.css}
 ├── src/main/java/com/versora/
-│   ├── ai/                          # EditMode / PromptFactory / AiEditingService
+│   ├── ai/                          # 供应商配置 / 双协议流式客户端 / PromptFactory
 │   ├── book/                        # 书籍与章节：实体、Mapper、Service、Controller
 │   ├── chat/                        # 会话与消息、SSE 流式入口
 │   ├── importing/                   # 书稿解码、拆章、预览与导入
@@ -57,12 +57,22 @@ mvn spring-boot:run
 前端热更开发：
 
 ```bash
-cd frontend && npm run dev     # http://localhost:5173，/api 已代理到 8080
+cd frontend && npm run dev     # http://localhost:5173，/api 已代理到 8081
 ```
 
 ## 模型配置
 
-`src/main/resources/application.yml`：
+点顶栏右侧的供应商徽标（齿轮）打开**模型设置抽屉**，保存后立即用于下一轮编辑，无需重启。
+
+| 供应商 | 协议 | 服务地址示例 |
+|---|---|---|
+| Ollama | 原生 `/api/chat`，支持 `think` 思考流 | `http://localhost:11434` |
+| OpenAI 兼容 | `/v1/chat/completions`（SSE），支持 `reasoning_content` | `https://api.openai.com/v1`、`https://api.deepseek.com/v1`、`https://dashscope.aliyuncs.com/compatible-mode/v1`、`https://open.bigmodel.cn/api/paas/v4` 等 |
+
+抽屉里可以改：服务地址、API Key（OpenAI 兼容）、模型（可一键拉取 `/models` 或 `/api/tags`）、温度、Ollama 上下文长度、是否显示思考过程。
+服务地址只填域名时会自动补 `/v1`；已带路径（`/v1`、`/api/paas/v4`、`/compatible-mode/v1`）时只补端点。
+
+配置存在 H2 的 `ai_setting` 单行表（id=1），`application.yml` 里的值只在**首次启动**用于播种：
 
 ```yaml
 spring:
@@ -75,13 +85,7 @@ spring:
         num-ctx: 32768
 ```
 
-> Spring AI 2.x 把 Ollama 参数从 `chat.options.*` 迁到了 `chat.*`，旧路径只是兼容映射，新项目直接用新路径。
-
-临时切换不改文件：
-
-```bash
-mvn spring-boot:run -Dspring-boot.run.arguments=--spring.ai.ollama.chat.model=gemma4:26b
-```
+> API Key 仅用于请求头，接口返回只给 `hasApiKey`，不回传明文。
 
 ## API
 
@@ -99,8 +103,16 @@ mvn spring-boot:run -Dspring-boot.run.arguments=--spring.ai.ollama.chat.model=ge
 | POST | `/api/import/preview` | 上传书稿，返回拆章预览（不落库） |
 | POST | `/api/import/commit` | 确认导入，建书并批量建章 |
 | GET | `/api/chat/history?chapterId=` | 该章节最近会话与消息 |
-| POST | `/api/chat/stream` | SSE 流式编辑（`delta` / `done` / `error`） |
-| GET | `/api/meta` | 当前模型与版本 |
+| POST | `/api/chat/stream` | SSE 流式编辑（`thinking` / `delta` / `done` / `error`） |
+| POST | `/api/chapters/{id}/proofread` | SSE 结构化校对（`thinking` / `progress` / `done` / `error`） |
+| GET | `/api/chapters/{id}/issues` | 校对意见列表、待处理/已处理数与撤销可用性 |
+| POST | `/api/chapter-issues/{id}/apply` | 采纳一条意见，替换正文并保存 |
+| PUT | `/api/chapter-issues/{id}/status` | 忽略 / 恢复意见（`IGNORED` / `OPEN`） |
+| POST | `/api/chapters/{id}/undo` | 撤销上一次采纳，恢复正文快照 |
+| GET | `/api/ai/settings` | 当前模型配置（API Key 只回 `hasApiKey`） |
+| PUT | `/api/ai/settings` | 保存供应商 / 地址 / Key / 模型 / 温度 / 思考开关 |
+| POST | `/api/ai/models` | 按供应商拉取可用模型列表 |
+| GET | `/api/meta` | 当前供应商、模型与版本 |
 
 响应统一为 `{ code, message, data }`，`code = 0` 表示成功。
 
@@ -120,6 +132,27 @@ mvn spring-boot:run -Dspring-boot.run.arguments=--spring.ai.ollama.chat.model=ge
 
 **编码**：BOM → UTF-8 → GB18030 依次探测，非 UTF-8 会在预览里提示。
 
+## 思考过程（thinking）
+
+逐章校对时，27B 模型往往要先思考几十秒才吐正文，期间前端完全空白。为此把模型的思考过程也透传出来：
+
+- **链路**：`AiEditingService` 按当前配置分发。Ollama 走原生 `/api/chat`（`message.thinking`），OpenAI 兼容走 `/chat/completions`（`delta.reasoning_content` / `delta.reasoning`）；两条都直读原始流，不经 `ChatClient` 封装。
+- **请求**：Ollama 请求体带 `"think": true`；OpenAI 兼容链路由前端开关控制是否转发 reasoning 片段。
+- **事件**：SSE 先流若干条 `thinking`，再流 `delta`，最后 `done`。思考内容**不落库**，只保留在当次会话的页面上。
+- **开关**：设置抽屉里的「显示思考过程」（首次启动默认取 `versora.ai.thinking`）。不支持思考的模型（如 `gemma4`）建议关闭。
+- **前端**：思考区默认展开、限高 240px 并自动跟随最新一行，结束后可折叠；首字到达前显示「模型正在思考… 已等待 N 秒」。
+
+## 校对与高亮
+
+中栏顶部「编辑 / 审阅」切换。审阅视图把正文切成普通片段与意见片段：意见按严重程度着色，悬停出修改卡，卡片里可直接「采纳 / 忽略」。
+
+- **结构化输出**：`/api/chapters/{id}/proofread` 用固定块格式（`#ISSUE` / `QUOTE` / `SUGGESTION` / `CATEGORY` / `SEVERITY` / `REASON` / `#END`），避免中文引号破坏 JSON；解析在 `ProofreadPayloadParser`。
+- **定位**：先逐字匹配，失败后退化为忽略空白、再折叠中英文引号/破折号；命中后存正文真实区间，`start/end` 是 UTF-16 下标，与前端 `slice` 一致。
+- **去重**：同一片段只留一条，区间重叠保留靠前那条；已采纳 / 已忽略的片段再次校对不会重复报。
+- **采纳**：替换正文并写 `chapter_revision` 快照，同时重新定位其余待处理意见；找不到原文的标 `STALE`，接口返回 409 并提示重新校对。
+- **撤销**：按快照回滚最近一次采纳；若采纳后正文被手动改过，拒绝撤销，避免覆盖作者改动。
+- **落库**：`chapter_issue`（意见与状态）+ `chapter_revision`（正文快照），删除章节时级联清理。
+
 ## 数据
 
 - H2 文件库：`./data/versora.mv.db`（首次启动自动建表）
@@ -131,14 +164,15 @@ mvn spring-boot:run -Dspring-boot.run.arguments=--spring.ai.ollama.chat.model=ge
 
 ```bash
 cd frontend && npm run build          # 前端构建
-mvn -B test                           # 后端编译 + 拆章单测 + 上下文加载测试
+mvn -B test                           # 后端编译 + 拆章 / 校对定位 / 采纳撤销测试
 ```
 
 ## 当前边界
 
 - 单用户、无鉴权
+- API Key 以明文存在本机 H2 的 `ai_setting` 表（只用于服务端请求头，接口不回传明文）
 - 导入只支持纯文本类格式，不支持 docx / epub
 - 预览不允许逐条改章节标题或手动合并章节，参数可调但边界不可编辑
 - 单轮章节上下文，超长正文按 `versora.ai.max-chapter-chars` 截断
 - 会话按章节复用最近一条，不做多会话管理
-- 「替换正文」为整体覆盖，无版本历史 / 撤销
+- 「替换正文」为整体覆盖，无版本历史；仅校对采纳有正文快照可逐次撤销
