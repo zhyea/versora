@@ -1,0 +1,407 @@
+<!doctype html>
+<html lang="zh-CN" class="h-full">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Versora · AI 图书编辑工作台</title>
+</head>
+<body class="h-full overflow-hidden bg-stone-100 font-sans text-stone-800 antialiased">
+<div x-data="versoraApp()" x-init="init()" class="flex h-screen flex-col">
+
+  <!-- 顶栏 -->
+  <header class="flex h-14 shrink-0 items-center justify-between border-b border-stone-200 bg-white px-5">
+    <div class="flex items-center gap-3">
+      <div class="flex h-8 w-8 items-center justify-center rounded-lg bg-stone-900 text-sm font-semibold text-white">V</div>
+      <div class="leading-tight">
+        <h1 class="text-sm font-semibold tracking-wide text-stone-900">Versora</h1>
+        <p class="text-[11px] text-stone-400">AI 图书编辑工作台</p>
+      </div>
+    </div>
+    <div class="flex items-center gap-3">
+      <span class="flex items-center gap-1.5 rounded-full border border-stone-200 px-2.5 py-1 text-[11px] text-stone-500">
+        <span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
+        <span x-text="meta.model"></span>
+        <span class="text-stone-300">·</span>
+        <span>ollama</span>
+      </span>
+      <button type="button" @click="openImport()"
+              class="rounded-md border border-stone-300 px-3 py-1.5 text-xs font-medium text-stone-700 transition hover:bg-stone-50">
+        导入书稿
+      </button>
+      <button type="button" @click="openBookModal()"
+              class="rounded-md bg-stone-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-stone-700">
+        新建书籍
+      </button>
+    </div>
+  </header>
+
+  <main class="flex min-h-0 flex-1">
+
+    <!-- 左：书稿目录 -->
+    <aside class="flex w-72 shrink-0 flex-col border-r border-stone-200 bg-white">
+      <div class="flex h-11 shrink-0 items-center justify-between border-b border-stone-100 px-4">
+        <span class="text-[11px] font-medium uppercase tracking-widest text-stone-400">书稿</span>
+        <div class="flex items-center gap-2">
+          <span x-show="activeBook && chapterList.length" x-cloak
+                class="text-[10px] tabular-nums text-stone-400"
+                x-text="doneCount + ' / ' + chapterList.length + ' 定稿'"></span>
+          <button type="button" @click="openBookModal()"
+                  class="flex h-6 w-6 items-center justify-center rounded text-stone-400 transition hover:bg-stone-100 hover:text-stone-900"
+                  title="新建书籍">+</button>
+        </div>
+      </div>
+
+      <div class="min-h-0 flex-1 overflow-y-auto p-2">
+        <template x-for="book in books" :key="book.id">
+          <div class="mb-1">
+            <div class="group flex items-start gap-1 rounded-md px-1 transition"
+                 :class="activeBookId === book.id ? 'bg-stone-100' : 'hover:bg-stone-50'">
+              <button type="button" @click="toggleBook(book)"
+                      class="flex min-w-0 flex-1 items-start gap-2 px-1 py-2 text-left">
+                <svg class="mt-0.5 h-3.5 w-3.5 shrink-0 text-stone-400 transition-transform"
+                     :class="book.expanded ? 'rotate-90' : ''"
+                     viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="m9 6 6 6-6 6" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+                <span class="min-w-0 flex-1">
+                  <span class="block truncate text-sm text-stone-800" x-text="book.title"></span>
+                  <span class="mt-0.5 block truncate text-[11px] text-stone-400">
+                    <span x-text="book.author || '未署名'"></span>
+                    <span class="text-stone-300"> · </span>
+                    <span x-text="(book.chapterCount || 0) + ' 章'"></span>
+                  </span>
+                </span>
+              </button>
+            </div>
+
+            <div x-show="book.expanded" x-cloak class="ml-4 border-l border-stone-100 pl-2">
+              <template x-for="chapter in (book.chapters || [])" :key="chapter.id">
+                <div class="group flex items-center gap-1 rounded-md pr-1 transition"
+                     :class="activeChapter && activeChapter.id === chapter.id ? 'bg-stone-900 text-white' : 'hover:bg-stone-50'">
+                  <button type="button" @click="openChapter(book, chapter)"
+                          class="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left">
+                    <span class="min-w-0 flex-1 truncate text-[13px]"
+                          :class="activeChapter && activeChapter.id === chapter.id ? 'text-white' : 'text-stone-600'"
+                          x-text="chapter.title"></span>
+                    <span x-show="chapter.status === 'DONE'" x-cloak class="shrink-0 text-[10px]"
+                          :class="activeChapter && activeChapter.id === chapter.id ? 'text-emerald-300' : 'text-emerald-600'">✓</span>
+                    <span class="shrink-0 text-[10px]"
+                          :class="activeChapter && activeChapter.id === chapter.id ? 'text-stone-400' : 'text-stone-400'"
+                          x-text="(chapter.wordCount || 0) + ' 字'"></span>
+                  </button>
+                  <button type="button" @click.stop="removeChapter(book, chapter)"
+                          class="hidden h-5 w-5 shrink-0 items-center justify-center rounded text-stone-400 group-hover:flex hover:text-red-600"
+                          :class="activeChapter && activeChapter.id === chapter.id ? 'text-stone-500' : ''"
+                          title="删除章节">×</button>
+                </div>
+              </template>
+
+              <button type="button" @click="openChapterModal(book)"
+                      class="mt-1 flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-[12px] text-stone-400 transition hover:bg-stone-50 hover:text-stone-700">
+                <span class="text-sm leading-none">+</span>
+                <span>新增章节</span>
+              </button>
+            </div>
+          </div>
+        </template>
+
+        <p x-show="!books.length" x-cloak class="px-3 py-8 text-center text-xs leading-6 text-stone-400">
+          还没有书稿<br />点右上角「新建书籍」开始
+        </p>
+      </div>
+    </aside>
+
+    <!-- 中：正文编辑 -->
+    <section class="flex min-w-0 flex-1 flex-col bg-stone-50">
+      <template x-if="activeChapter">
+        <div class="flex min-h-0 flex-1 flex-col">
+          <div class="flex h-16 shrink-0 items-center gap-4 border-b border-stone-200 bg-white px-6">
+            <div class="min-w-0 flex-1">
+              <p class="truncate text-[11px] text-stone-400" x-text="activeBook ? activeBook.title : ''"></p>
+              <input x-model="activeChapter.title" @change="saveChapter()"
+                     class="mt-0.5 w-full border-0 bg-transparent p-0 text-[15px] font-medium text-stone-900 focus:outline-none" />
+            </div>
+            <div class="flex shrink-0 items-center gap-3 text-[11px] text-stone-400">
+              <span x-text="wordCount + ' 字'"></span>
+              <span class="h-3 w-px bg-stone-200"></span>
+              <span x-text="saveState || '自动保存已开启'"></span>
+            </div>
+            <div class="flex shrink-0 items-center gap-1.5">
+              <button type="button" @click="goChapter(-1)" :disabled="!hasPrev || streaming" title="上一章"
+                      class="flex h-7 w-7 items-center justify-center rounded border border-stone-200 text-[13px] text-stone-500 transition hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-30">←</button>
+              <button type="button" @click="goChapter(1)" :disabled="!hasNext || streaming" title="下一章"
+                      class="flex h-7 w-7 items-center justify-center rounded border border-stone-200 text-[13px] text-stone-500 transition hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-30">→</button>
+              <button type="button" @click="toggleChapterDone()"
+                      class="ml-1 rounded border px-2 py-1 text-[11px] transition"
+                      :class="activeChapter.status === 'DONE'
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                        : 'border-stone-200 text-stone-500 hover:bg-stone-50'"
+                      x-text="activeChapter.status === 'DONE' ? '已定稿' : '标为定稿'"></button>
+            </div>
+          </div>
+
+          <div class="min-h-0 flex-1 overflow-hidden">
+            <div class="mx-auto h-full max-w-3xl px-8 py-8">
+              <textarea x-model="activeChapter.content"
+                        @input.debounce.1200ms="saveChapter()"
+                        @keydown.ctrl.s.prevent="saveChapter()"
+                        spellcheck="false"
+                        placeholder="从这里开始写作，或让右侧的 AI 帮忙。"
+                        class="h-full w-full resize-none border-0 bg-transparent p-0 font-serif text-[16px] leading-8 text-stone-800 placeholder:text-stone-300 focus:outline-none"></textarea>
+            </div>
+          </div>
+        </div>
+      </template>
+
+      <template x-if="!activeChapter">
+        <div class="flex flex-1 flex-col items-center justify-center px-6 text-center">
+          <div class="flex h-12 w-12 items-center justify-center rounded-xl border border-stone-200 bg-white text-stone-300">
+            <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+              <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5V5.5Z" stroke-linejoin="round"/>
+              <path d="M4 20.5A2.5 2.5 0 0 1 6.5 18H20" stroke-linejoin="round"/>
+            </svg>
+          </div>
+          <p class="mt-4 text-sm text-stone-500">选择左侧章节开始编辑</p>
+          <p class="mt-1 text-xs text-stone-400">没有章节时，先展开书籍并新增一章</p>
+        </div>
+      </template>
+    </section>
+
+    <!-- 右：AI 编辑 -->
+    <aside class="flex w-[420px] shrink-0 flex-col border-l border-stone-200 bg-white">
+      <div class="flex h-11 shrink-0 items-center justify-between border-b border-stone-100 px-4">
+        <span class="text-[11px] font-medium uppercase tracking-widest text-stone-400">AI 编辑</span>
+        <span class="flex items-center gap-1.5 text-[11px]" :class="streaming ? 'text-indigo-600' : 'text-stone-400'">
+          <span class="h-1.5 w-1.5 rounded-full" :class="streaming ? 'animate-pulse bg-indigo-500' : 'bg-stone-300'"></span>
+          <span x-text="streaming ? '生成中' : '就绪'"></span>
+        </span>
+      </div>
+
+      <div class="shrink-0 border-b border-stone-100 px-3 py-2.5">
+        <div class="flex flex-wrap gap-1.5">
+          <template x-for="item in modes" :key="item.code">
+            <button type="button" @click="mode = item.code"
+                    class="rounded-full px-2.5 py-1 text-[11px] transition"
+                    :class="mode === item.code ? 'bg-stone-900 text-white' : 'bg-stone-100 text-stone-600 hover:bg-stone-200'"
+                    x-text="item.label"></button>
+          </template>
+        </div>
+      </div>
+
+      <div x-ref="chatBox" class="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4">
+        <template x-for="(message, index) in messages" :key="index">
+          <div>
+            <template x-if="message.role === 'user'">
+              <div class="flex justify-end">
+                <div class="max-w-[85%] rounded-lg rounded-br-sm bg-stone-900 px-3 py-2 text-[13px] leading-6 text-white">
+                  <span class="whitespace-pre-wrap" x-text="message.content"></span>
+                </div>
+              </div>
+            </template>
+
+            <template x-if="message.role !== 'user'">
+              <div>
+                <div class="text-[13px] leading-7 text-stone-700">
+                  <span class="whitespace-pre-wrap" x-text="message.content"></span><span
+                    x-show="streaming && index === messages.length - 1"
+                    class="ml-0.5 inline-block h-3.5 w-[2px] animate-pulse bg-stone-400 align-middle"></span>
+                </div>
+                <div x-show="!streaming && message.content" class="mt-1.5 flex items-center gap-3">
+                  <button type="button" @click="applyToChapter(message)"
+                          class="text-[11px] font-medium text-indigo-600 transition hover:text-indigo-800">
+                    替换正文
+                  </button>
+                  <button type="button" @click="copy(message.content)"
+                          class="text-[11px] text-stone-400 transition hover:text-stone-700">
+                    复制
+                  </button>
+                </div>
+              </div>
+            </template>
+          </div>
+        </template>
+
+        <div x-show="!messages.length" class="px-1 py-6">
+          <p class="text-xs leading-6 text-stone-400">
+            选中章节后选一个模式，写下你的要求。<br />
+            比如「这章节奏偏慢，压缩前两段」。
+          </p>
+        </div>
+      </div>
+
+      <div class="shrink-0 border-t border-stone-100 p-3">
+        <textarea x-model="instruction"
+                  @keydown.ctrl.enter.prevent="send()"
+                  rows="3"
+                  :disabled="!activeChapter || streaming"
+                  placeholder="描述编辑要求，Ctrl + Enter 发送"
+                  class="w-full resize-none rounded-md border border-stone-300 px-3 py-2 text-[13px] leading-6 text-stone-800 placeholder:text-stone-400 focus:border-stone-900 focus:outline-none disabled:bg-stone-50 disabled:text-stone-400"></textarea>
+        <div class="mt-2 flex items-center justify-between">
+          <span class="text-[11px] text-stone-400">
+            当前模式：<span class="text-stone-600" x-text="modeLabel"></span>
+          </span>
+          <button type="button" @click="send()"
+                  :disabled="streaming || !instruction.trim() || !activeChapter"
+                  class="rounded-md bg-stone-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-stone-700 disabled:cursor-not-allowed disabled:bg-stone-300">
+            发送
+          </button>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- 新建书籍 / 章节 -->
+  <div x-show="modal.open" x-cloak class="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/30 p-4">
+    <div @click.outside="modal.open = false" class="w-full max-w-md rounded-xl bg-white p-5 shadow-xl">
+      <h2 class="text-sm font-semibold text-stone-900"
+          x-text="modal.type === 'book' ? '新建书籍' : '新增章节'"></h2>
+      <p class="mt-1 text-[11px] text-stone-400"
+         x-text="modal.type === 'book' ? '先建一本空书，再往里加章节' : '章节会追加到当前书籍末尾'"></p>
+
+      <div class="mt-4 space-y-2.5">
+        <input x-ref="modalTitle" x-model="modal.title" @keydown.enter.prevent="submitModal()"
+               placeholder="标题"
+               class="w-full rounded-md border border-stone-300 px-3 py-2 text-sm focus:border-stone-900 focus:outline-none" />
+        <template x-if="modal.type === 'book'">
+          <div class="space-y-2.5">
+            <input x-model="modal.author" placeholder="作者（可选）"
+                   class="w-full rounded-md border border-stone-300 px-3 py-2 text-sm focus:border-stone-900 focus:outline-none" />
+            <input x-model="modal.genre" placeholder="体裁，如 小说 / 散文（可选）"
+                   class="w-full rounded-md border border-stone-300 px-3 py-2 text-sm focus:border-stone-900 focus:outline-none" />
+          </div>
+        </template>
+      </div>
+
+      <div class="mt-5 flex justify-end gap-2">
+        <button type="button" @click="modal.open = false"
+                class="rounded-md border border-stone-200 px-3 py-1.5 text-xs text-stone-600 transition hover:bg-stone-50">
+          取消
+        </button>
+        <button type="button" @click="submitModal()"
+                class="rounded-md bg-stone-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-stone-700">
+          创建
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 导入书稿 -->
+  <div x-show="importOpen" x-cloak class="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/40 p-4">
+    <div class="flex max-h-[88vh] w-full max-w-2xl flex-col rounded-xl bg-white shadow-xl">
+      <div class="flex shrink-0 items-start justify-between border-b border-stone-100 px-5 py-4">
+        <div>
+          <h2 class="text-sm font-semibold text-stone-900">导入书稿</h2>
+          <p class="mt-0.5 text-[11px] text-stone-400">TXT / Markdown，自动识别章节标题并拆分</p>
+        </div>
+        <button type="button" @click="closeImport()"
+                class="flex h-7 w-7 items-center justify-center rounded text-stone-400 transition hover:bg-stone-100 hover:text-stone-900">×</button>
+      </div>
+
+      <div class="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
+        <label class="flex cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-stone-300 px-4 py-6 text-center transition hover:border-stone-400 hover:bg-stone-50"
+               @dragover.prevent @drop.prevent="handleDrop($event)">
+          <input type="file" accept=".txt,.md,.markdown" class="hidden" @change="onImportFileChange($event)" />
+          <svg class="mb-2 h-6 w-6 text-stone-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+            <path d="M12 16V4m0 0L8 8m4-4 4 4" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" stroke-linecap="round"/>
+          </svg>
+          <span class="text-sm text-stone-700"
+                x-text="importFile ? importFileName : '点击选择，或把文件拖到这里'"></span>
+          <span class="mt-1 text-[11px] text-stone-400"
+                x-text="importFile ? formatSize(importFile.size) : '支持 .txt / .md / .markdown，单文件 32MB 以内'"></span>
+        </label>
+
+        <div class="grid grid-cols-2 gap-3">
+          <label class="block">
+            <span class="mb-1 block text-[11px] text-stone-500">书名</span>
+            <input x-model="importBookTitle" placeholder="默认取文件名"
+                   class="w-full rounded-md border border-stone-300 px-3 py-2 text-sm focus:border-stone-900 focus:outline-none" />
+          </label>
+          <label class="block">
+            <span class="mb-1 block text-[11px] text-stone-500">作者（可选）</span>
+            <input x-model="importBookAuthor"
+                   class="w-full rounded-md border border-stone-300 px-3 py-2 text-sm focus:border-stone-900 focus:outline-none" />
+          </label>
+          <label class="block">
+            <span class="mb-1 block text-[11px] text-stone-500">单章上限（字）</span>
+            <input type="number" x-model.number="importMaxChars" min="500" max="100000" step="500"
+                   class="w-full rounded-md border border-stone-300 px-3 py-2 text-sm tabular-nums focus:border-stone-900 focus:outline-none" />
+          </label>
+          <label class="block">
+            <span class="mb-1 block text-[11px] text-stone-500">自定义标题正则（可选）</span>
+            <input x-model="importPattern" placeholder="默认：第X章 / Chapter N / 序章…"
+                   class="w-full rounded-md border border-stone-300 px-3 py-2 text-sm focus:border-stone-900 focus:outline-none" />
+          </label>
+        </div>
+
+        <p class="text-[11px] leading-5 text-stone-400">
+          改完参数点「重新解析」才生效。超过单章上限的章节会按行二次切分，标题追加「（2）（3）」；未识别到标题时按字数兜底切章。
+        </p>
+
+        <div x-show="importError" x-text="importError"
+             class="rounded-md bg-red-50 px-3 py-2 text-[12px] leading-5 text-red-700"></div>
+
+        <template x-if="importPreview">
+          <div>
+            <div class="flex items-center justify-between">
+              <p class="text-[11px] text-stone-500">
+                <span x-text="importPreview.chapterCount"></span> 章 ·
+                <span x-text="formatNumber(importPreview.totalChars)"></span> 字 ·
+                <span x-text="importPreview.charset"></span>
+              </p>
+              <button type="button" @click="runPreview()" :disabled="importing"
+                      class="text-[11px] text-stone-500 underline-offset-2 transition hover:text-stone-900 hover:underline disabled:opacity-40">
+                重新解析
+              </button>
+            </div>
+
+            <ul class="mt-2 max-h-60 divide-y divide-stone-100 overflow-y-auto rounded-md border border-stone-200">
+              <template x-for="item in importPreview.chapters" :key="item.seqNo">
+                <li class="flex items-start gap-3 px-3 py-2">
+                  <span class="w-6 shrink-0 pt-0.5 text-right text-[11px] tabular-nums text-stone-400"
+                        x-text="item.seqNo"></span>
+                  <div class="min-w-0 flex-1">
+                    <p class="truncate text-[13px] text-stone-800" x-text="item.title"></p>
+                    <p class="truncate text-[11px] text-stone-400" x-text="item.preview"></p>
+                  </div>
+                  <span class="shrink-0 pt-0.5 text-[11px] tabular-nums text-stone-400"
+                        x-text="item.wordCount + ' 字'"></span>
+                </li>
+              </template>
+            </ul>
+
+            <ul x-show="importPreview.warnings.length" class="mt-2 space-y-1">
+              <template x-for="(warning, i) in importPreview.warnings" :key="i">
+                <li class="text-[11px] leading-5 text-amber-700" x-text="'· ' + warning"></li>
+              </template>
+            </ul>
+          </div>
+        </template>
+      </div>
+
+      <div class="flex shrink-0 items-center justify-between border-t border-stone-100 px-5 py-3">
+        <span class="text-[11px] text-stone-400" x-text="importing ? '处理中…' : ''"></span>
+        <div class="flex gap-2">
+          <button type="button" @click="closeImport()" :disabled="importing"
+                  class="rounded-md border border-stone-200 px-3 py-1.5 text-xs text-stone-600 transition hover:bg-stone-50 disabled:opacity-40">
+            取消
+          </button>
+          <button type="button" @click="confirmImport()" :disabled="!importPreview || importing"
+                  class="rounded-md bg-stone-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-stone-700 disabled:cursor-not-allowed disabled:bg-stone-300">
+            导入<span x-text="importPreview ? ' ' + importPreview.chapterCount + ' 章' : ''"></span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 轻提示 -->
+  <div x-show="toast" x-cloak x-transition.opacity
+       class="pointer-events-none fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-md bg-stone-900 px-3.5 py-2 text-xs text-white shadow-lg">
+    <span x-text="toast"></span>
+  </div>
+</div>
+
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>

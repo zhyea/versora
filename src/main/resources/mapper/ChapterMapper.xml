@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.versora.book.ChapterMapper">
+
+    <sql id="summaryColumns">
+        id, book_id, title, seq_no, word_count, status, created_at, updated_at
+    </sql>
+
+    <select id="findByBookId" resultType="com.versora.book.Chapter">
+        SELECT <include refid="summaryColumns"/>
+        FROM chapter
+        WHERE book_id = #{bookId}
+        ORDER BY seq_no ASC, id ASC
+    </select>
+
+    <select id="findById" resultType="com.versora.book.Chapter">
+        SELECT id, book_id, title, seq_no, content, word_count, status, created_at, updated_at
+        FROM chapter
+        WHERE id = #{id}
+    </select>
+
+    <select id="countByBookId" resultType="int">
+        SELECT COUNT(*) FROM chapter WHERE book_id = #{bookId}
+    </select>
+
+    <select id="maxSeqNo" resultType="int">
+        SELECT COALESCE(MAX(seq_no), 0) FROM chapter WHERE book_id = #{bookId}
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id" keyColumn="id">
+        INSERT INTO chapter (book_id, title, seq_no, content, word_count, status, created_at, updated_at)
+        VALUES (#{bookId}, #{title}, #{seqNo}, #{content}, #{wordCount}, #{status}, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+    </insert>
+
+    <update id="update">
+        UPDATE chapter
+        SET title      = #{title},
+            seq_no     = #{seqNo},
+            content    = #{content},
+            word_count = #{wordCount},
+            status     = #{status},
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = #{id}
+    </update>
+
+    <delete id="deleteById">
+        DELETE FROM chapter WHERE id = #{id}
+    </delete>
+</mapper>

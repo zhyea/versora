@@ -1,0 +1,66 @@
+server:
+  # 8080 常被本机其他项目（如 IDEA 里的 vela-web）占用，这里固定 8081
+  port: 8081
+
+spring:
+  application:
+    name: versora
+
+  datasource:
+    url: jdbc:h2:file:./data/versora;DB_CLOSE_DELAY=-1
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: ""
+
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:schema.sql
+      data-locations: classpath:data.sql
+
+  servlet:
+    multipart:
+      # 长书稿导入：单文件上限 32MB
+      max-file-size: 32MB
+      max-request-size: 32MB
+
+  h2:
+    console:
+      enabled: true
+      path: /h2-console
+
+  ai:
+    ollama:
+      base-url: http://localhost:11434
+      chat:
+        # Spring AI 2.x：Ollama 参数已从 chat.options.* 迁到 chat.*（旧路径仅作兼容映射）
+        # 本机已装：qwen3.8:27b / gemma4:26b / qwen3.6:latest / deepseek-r1:8b
+        # 可用 --spring.ai.ollama.chat.model=gemma4:26b 临时覆盖
+        model: "qwen3.8:27b"
+        temperature: 0.7
+        num-ctx: 32768
+
+mybatis:
+  mapper-locations: classpath:mapper/*.xml
+  configuration:
+    map-underscore-to-camel-case: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+versora:
+  version: 0.1.0
+  ai:
+    # 携带的历史对话条数上限
+    history-limit: 12
+    # 单次送入模型的章节正文上限（字符），超出则截断
+    max-chapter-chars: 12000
+    # SSE 连接超时
+    request-timeout-ms: 300000
+
+logging:
+  level:
+    com.versora: INFO

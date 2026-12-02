@@ -22,3 +22,24 @@
 # virtual machine crash logs, see http://www.java.com/en/download/help/error_hotspot.xml
 hs_err_pid*
 replay_pid*
+
+# Maven
+target/
+
+# 前端依赖与构建产物（构建产物由 Vite 产出到 static）
+frontend/node_modules/
+src/main/resources/static/*
+!src/main/resources/static/.gitkeep
+
+# H2 文件库
+data/
+*.mv.db
+*.trace.db
+
+# 构建日志
+build/
+
+# IDE
+.idea/
+*.iml
+.vscode/
