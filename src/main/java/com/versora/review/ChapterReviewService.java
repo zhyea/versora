@@ -2,13 +2,18 @@ package com.versora.review;
 
 import com.versora.ai.AiEditingService;
 import com.versora.ai.AiSettings;
+import com.versora.ai.StreamChunk;
 import com.versora.book.Book;
 import com.versora.book.BookService;
 import com.versora.book.Chapter;
 import com.versora.book.ChapterService;
 import com.versora.book.dto.ChapterDto;
 import com.versora.common.BusinessException;
-import com.versora.common.TextMetrics;
+import com.versora.glossary.AliasHandling;
+import com.versora.glossary.GlossaryEntry;
+import com.versora.glossary.GlossaryPromptBuilder;
+import com.versora.glossary.GlossaryScanner;
+import com.versora.glossary.GlossaryService;
 import com.versora.review.dto.ChapterApplyResultDto;
 import com.versora.review.dto.ChapterIssueDto;
 import com.versora.review.dto.ChapterReviewDto;
@@ -20,13 +25,16 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import reactor.core.Disposable;
+import reactor.core.publisher.Flux;
 
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -36,31 +44,46 @@ public class ChapterReviewService {
 
     private static final Logger log = LoggerFactory.getLogger(ChapterReviewService.class);
     private static final int PROGRESS_STEP = 300;
+    /** 分块串行跑，SSE 总超时按块数放大，再多留一点收尾余量。 */
+    private static final long EMITTER_SLACK_MS = 30_000L;
 
     private final ChapterService chapterService;
     private final BookService bookService;
+    private final GlossaryService glossaryService;
     private final ChapterIssueMapper issueMapper;
     private final ChapterRevisionMapper revisionMapper;
     private final ChapterIssueMarker issueMarker;
     private final AiEditingService aiEditingService;
     private final AiSettings settings;
+    private final ReviewSettings reviewSettings;
 
     public ChapterReviewService(ChapterService chapterService,
                                 BookService bookService,
+                                GlossaryService glossaryService,
                                 ChapterIssueMapper issueMapper,
                                 ChapterRevisionMapper revisionMapper,
                                 ChapterIssueMarker issueMarker,
                                 AiEditingService aiEditingService,
-                                AiSettings settings) {
+                                AiSettings settings,
+                                ReviewSettings reviewSettings) {
         this.chapterService = chapterService;
         this.bookService = bookService;
+        this.glossaryService = glossaryService;
         this.issueMapper = issueMapper;
         this.revisionMapper = revisionMapper;
         this.issueMarker = issueMarker;
         this.aiEditingService = aiEditingService;
         this.settings = settings;
+        this.reviewSettings = reviewSettings;
     }
 
+    /**
+     * 整章校对。章节超过 chunk-chars 就切成带重叠的块串行跑，合并后再统一落库。
+     * <p>
+     * 之所以不逐块落库：去重、区间重叠丢弃、已忽略/已采纳屏蔽这三件事都在 {@link #persistSegments} 里，
+     * 只有把所有块的结果拿到一起排序，才能保证同一处错报不会重复入库、高亮也不会重叠。
+     * 代价是中途取消等于全丢——重新校对可以补，比留下半套错位的高亮好。
+     */
     public SseEmitter proofread(Long chapterId) {
         Chapter chapter = chapterService.requireChapter(chapterId);
         Book book = bookService.requireBook(chapter.getBookId());
@@ -69,16 +92,16 @@ public class ChapterReviewService {
             throw new BusinessException("章节正文为空，无法校对");
         }
 
-        String clipped = TextMetrics.truncate(content, settings.maxChapterChars());
-        String systemPrompt = ProofreadPromptFactory.systemPrompt();
-        String userPrompt = ProofreadPromptFactory.userPrompt(
-                book, chapter, clipped, clipped.length() < content.length());
+        List<ChapterChunker.Chunk> plan = ChapterChunker.split(
+                content, reviewSettings.chunkChars(), reviewSettings.chunkOverlap(), reviewSettings.maxChunks());
+        boolean truncatedTail = plan.get(plan.size() - 1).end() < content.length();
+        boolean multiChunk = plan.size() > 1;
 
-        SseEmitter emitter = new SseEmitter(settings.requestTimeoutMs());
+        SseEmitter emitter = new SseEmitter(timeoutFor(plan.size()));
         AtomicBoolean closed = new AtomicBoolean(false);
         AtomicReference<Disposable> subscription = new AtomicReference<>();
-        StringBuilder answer = new StringBuilder();
-        AtomicInteger sentProgress = new AtomicInteger(0);
+        Map<Integer, List<ProofreadPayloadParser.ParsedIssue>> collected = new ConcurrentHashMap<>();
+        AtomicInteger failedChunks = new AtomicInteger();
 
         Runnable dispose = () -> {
             Disposable disposable = subscription.get();
@@ -97,42 +120,84 @@ public class ChapterReviewService {
             dispose.run();
         });
 
-        subscription.set(aiEditingService.stream(systemPrompt, userPrompt).subscribe(
-                chunk -> {
-                    if (closed.get()) {
-                        return;
-                    }
-                    if (chunk.isThinking()) {
-                        if (!send(emitter, new ReviewEvent("thinking", chunk.text(), null))) {
-                            closed.set(true);
-                            dispose.run();
+        List<GlossaryEntry> glossary = glossaryService.list(book.getId());
+        String systemPrompt = ProofreadPromptFactory.systemPrompt();
+
+        Flux<StreamChunk> pipeline = Flux.fromIterable(plan).concatMap(chunk -> {
+            if (closed.get()) {
+                return Flux.empty();
+            }
+            int position = chunk.index() + 1;
+            String prefix = multiChunk ? "第 " + position + "/" + plan.size() + " 块 · " : "";
+            if (multiChunk) {
+                send(emitter, ReviewEvent.thinking(
+                        "\n\n—— 第 " + position + "/" + plan.size() + " 块 ——\n\n"));
+            }
+            send(emitter, ReviewEvent.progress(prefix + "开始校对", position, plan.size()));
+
+            // 术语表按块重建：只把本块真的出现过的词条排在前面，长书也不会挤爆预算
+            String glossaryBlock = GlossaryPromptBuilder.build(glossary, chunk.text());
+            String userPrompt = ProofreadPromptFactory.userPrompt(
+                    book, chapter, chunk.text(),
+                    new ProofreadPromptFactory.ChunkContext(
+                            chunk.index(), plan.size(), chunk.start(), chunk.end(), truncatedTail),
+                    glossaryBlock);
+
+            StringBuilder buffer = new StringBuilder();
+            AtomicInteger sent = new AtomicInteger(0);
+
+            return aiEditingService.stream(systemPrompt, userPrompt)
+                    .doOnNext(item -> {
+                        if (closed.get()) {
+                            return;
                         }
-                        return;
-                    }
-                    answer.append(chunk.text());
-                    if (answer.length() - sentProgress.get() >= PROGRESS_STEP) {
-                        sentProgress.set(answer.length());
-                        if (!send(emitter, new ReviewEvent("progress",
-                                "已生成 " + answer.length() + " 字", null))) {
-                            closed.set(true);
-                            dispose.run();
+                        if (item.isThinking()) {
+                            if (!send(emitter, ReviewEvent.thinking(item.text()))) {
+                                closed.set(true);
+                                dispose.run();
+                            }
+                            return;
                         }
-                    }
+                        buffer.append(item.text());
+                        if (buffer.length() - sent.get() >= PROGRESS_STEP) {
+                            sent.set(buffer.length());
+                            send(emitter, ReviewEvent.progress(
+                                    prefix + "已生成 " + buffer.length() + " 字", position, plan.size()));
+                        }
+                    })
+                    .doOnComplete(() -> collected.put(chunk.index(), ProofreadPayloadParser.parse(buffer.toString())))
+                    // 单块失败不连坐：其余块照常跑，done 事件里用 failed 告知结果是残缺的
+                    .onErrorResume(error -> {
+                        failedChunks.incrementAndGet();
+                        log.warn("第 {}/{} 块校对失败：{}", position, plan.size(), error.toString());
+                        return Flux.empty();
+                    });
+        });
+
+        subscription.set(pipeline.subscribe(
+                ignored -> {
                 },
                 error -> {
                     log.warn("校对模型调用失败: {}", error.toString());
                     if (!closed.get()) {
-                        send(emitter, new ReviewEvent("error", friendlyMessage(error), null));
+                        send(emitter, ReviewEvent.error(friendlyMessage(error)));
                     }
                     safeComplete(emitter);
                 },
                 () -> {
+                    if (closed.get()) {
+                        safeComplete(emitter);
+                        return;
+                    }
                     try {
-                        int count = persist(chapter, content, answer.toString());
-                        send(emitter, new ReviewEvent("done", "", count));
+                        int count = persist(chapter, content, plan, collected);
+                        String note = truncatedTail
+                                ? "本章过长，仅校对前 " + plan.size() + " 块"
+                                : null;
+                        send(emitter, ReviewEvent.done(count, failedChunks.get(), note));
                     } catch (Exception e) {
                         log.error("保存校对结果失败", e);
-                        send(emitter, new ReviewEvent("error", "校对结果保存失败：" + friendlyMessage(e), null));
+                        send(emitter, ReviewEvent.error("校对结果保存失败：" + friendlyMessage(e)));
                     } finally {
                         safeComplete(emitter);
                     }
@@ -142,43 +207,81 @@ public class ChapterReviewService {
         return emitter;
     }
 
+    private long timeoutFor(int chunkCount) {
+        long budget = (long) chunkCount * reviewSettings.chunkTimeoutMs() + EMITTER_SLACK_MS;
+        return Math.max(settings.requestTimeoutMs(), budget);
+    }
+
+    /**
+     * 单段入口：整章一次送的情况，等价于「一个覆盖全文的窗口」。
+     */
+    int persist(Chapter chapter, String content, String raw) {
+        return persistSegments(chapter, content,
+                List.of(new Segment(0, content.length(), ProofreadPayloadParser.parse(raw))));
+    }
+
+    /**
+     * 分块入口：把每块的解析结果与它的定位窗口绑在一起。
+     * 窗口外扩一个 overlap，保证跨块边界的片段也能落到正确位置。
+     */
+    int persist(Chapter chapter, String content, List<ChapterChunker.Chunk> plan,
+                Map<Integer, List<ProofreadPayloadParser.ParsedIssue>> collected) {
+        int overlap = reviewSettings.chunkOverlap();
+        List<Segment> segments = new ArrayList<>(plan.size());
+        for (ChapterChunker.Chunk chunk : plan) {
+            List<ProofreadPayloadParser.ParsedIssue> issues = collected.get(chunk.index());
+            if (issues == null || issues.isEmpty()) {
+                continue;
+            }
+            int from = Math.max(0, chunk.start() - overlap);
+            int to = Math.min(content.length(), chunk.end() + overlap);
+            segments.add(new Segment(from, to, issues));
+        }
+        return persistSegments(chapter, content, segments);
+    }
+
     /**
      * 落库前重新定位一遍：模型给的片段可能夹带空格或标点差异，不能直接按字符串长度算偏移。
      */
-    int persist(Chapter chapter, String content, String raw) {
-        List<ProofreadPayloadParser.ParsedIssue> parsed = ProofreadPayloadParser.parse(raw);
+    private int persistSegments(Chapter chapter, String content, List<Segment> segments) {
         List<ChapterIssue> existing = issueMapper.findByChapterId(chapter.getId());
         Set<String> settledQuotes = new HashSet<>();
         for (ChapterIssue issue : existing) {
+            // 只参考模型自己上一轮的结论；词典意见的采纳/忽略不应影响 AI 校对
+            if (issue.getSource() != IssueSource.AI) {
+                continue;
+            }
             if (issue.getStatus() == ChapterIssueStatus.APPLIED
                     || issue.getStatus() == ChapterIssueStatus.IGNORED) {
                 settledQuotes.add(squash(issue.getQuote()));
             }
         }
 
-        issueMapper.deleteUnresolved(chapter.getId());
-        if (parsed.isEmpty()) {
-            return 0;
-        }
+        issueMapper.deleteUnresolved(chapter.getId(), IssueSource.AI.name());
 
         List<Located> located = new ArrayList<>();
-        for (ProofreadPayloadParser.ParsedIssue item : parsed) {
-            ChapterIssueLocator.Location location = ChapterIssueLocator.locate(content, item.quote());
-            if (location.found()) {
-                located.add(new Located(item, location));
+        for (Segment segment : segments) {
+            for (ProofreadPayloadParser.ParsedIssue item : segment.issues()) {
+                ChapterIssueLocator.Location location = ChapterIssueLocator.locate(
+                        content, item.quote(), segment.windowStart(), segment.windowEnd());
+                if (location.found()) {
+                    located.add(new Located(item, location));
+                }
             }
+        }
+        if (located.isEmpty()) {
+            return 0;
         }
         located.sort(Comparator.comparingInt((Located item) -> item.location().start())
                 .thenComparingInt(item -> item.location().end()));
 
         int saved = 0;
         int coveredUntil = -1;
-        Set<String> seen = new HashSet<>();
         for (Located item : located) {
             ChapterIssueLocator.Location location = item.location();
             String actual = location.slice(content);
-            String key = squash(actual);
-            if (actual.isBlank() || key.isEmpty() || seen.contains(key) || settledQuotes.contains(key)) {
+            String contentKey = squash(actual);
+            if (actual.isBlank() || contentKey.isEmpty() || settledQuotes.contains(contentKey)) {
                 continue;
             }
             if (actual.length() > 400 || item.parsed().suggestion().length() > 2000) {
@@ -199,13 +302,67 @@ public class ChapterReviewService {
             issue.setSuggestion(item.parsed().suggestion());
             issue.setReason(shorten(item.parsed().reason(), 1000));
             issue.setStatus(ChapterIssueStatus.OPEN);
+            issue.setSource(IssueSource.AI);
             issueMapper.insert(issue);
 
-            seen.add(key);
             coveredUntil = location.end();
             saved++;
         }
         return saved;
+    }
+
+    /**
+     * 词典检查：确定性扫描，不调用模型。
+     * <p>
+     * 只重建 OPEN / STALE 的 GLOSSARY 意见，已采纳 / 已忽略的记录保留；
+     * 同一位置同一片段如果已经被忽略或采纳过，本轮不再重复报，避免反复打扰。
+     */
+    @Transactional
+    public ChapterReviewDto checkGlossary(Long chapterId) {
+        Chapter chapter = chapterService.requireChapter(chapterId);
+        Book book = bookService.requireBook(chapter.getBookId());
+        String content = safe(chapter.getContent());
+        if (content.isBlank()) {
+            throw new BusinessException("章节正文为空，无法做词典检查");
+        }
+
+        List<GlossaryEntry> entries = glossaryService.list(book.getId());
+        if (entries.isEmpty()) {
+            throw new BusinessException("本书词典为空，先添加人物、地名或术语");
+        }
+
+        List<GlossaryScanner.Hit> hits = GlossaryScanner.scan(content, entries).stream()
+                .filter(hit -> hit.handling() == AliasHandling.VARIANT)
+                .toList();
+
+        Set<String> settled = new HashSet<>();
+        for (ChapterIssue issue : issueMapper.findByChapterId(chapterId)) {
+            if (issue.getSource() == IssueSource.GLOSSARY
+                    && (issue.getStatus() == ChapterIssueStatus.APPLIED
+                    || issue.getStatus() == ChapterIssueStatus.IGNORED)) {
+                settled.add(occurrenceKey(issue.getStartOffset(), issue.getEndOffset(), issue.getQuote()));
+            }
+        }
+
+        issueMapper.deleteUnresolved(chapterId, IssueSource.GLOSSARY.name());
+        for (GlossaryScanner.Hit hit : hits) {
+            if (settled.contains(occurrenceKey(hit.start(), hit.end(), hit.text()))) {
+                continue;
+            }
+            ChapterIssue issue = new ChapterIssue();
+            issue.setChapterId(chapterId);
+            issue.setQuote(hit.text());
+            issue.setStartOffset(hit.start());
+            issue.setEndOffset(hit.end());
+            issue.setCategory(IssueCategory.TERM);
+            issue.setSeverity(IssueSeverity.MEDIUM);
+            issue.setSuggestion(hit.canonical());
+            issue.setReason("应与词典统一为「" + hit.canonical() + "」（" + hit.kind().label() + "）");
+            issue.setStatus(ChapterIssueStatus.OPEN);
+            issue.setSource(IssueSource.GLOSSARY);
+            issueMapper.insert(issue);
+        }
+        return review(chapterId);
     }
 
     public ChapterReviewDto review(Long chapterId) {
@@ -250,7 +407,7 @@ public class ChapterReviewService {
         revision.setChapterId(chapter.getId());
         revision.setContentBefore(content);
         revision.setContentAfter(updatedContent);
-        revision.setSource("PROOFREAD");
+        revision.setSource(issue.getSource() == null ? "PROOFREAD" : issue.getSource().name());
         revision.setIssueId(issue.getId());
         revisionMapper.insert(revision);
 
@@ -360,7 +517,8 @@ public class ChapterReviewService {
                 issue.getSeverity() == null ? IssueSeverity.MEDIUM.name() : issue.getSeverity().name(),
                 issue.getSuggestion(),
                 issue.getReason(),
-                issue.getStatus() == null ? ChapterIssueStatus.OPEN.name() : issue.getStatus().name()
+                issue.getStatus() == null ? ChapterIssueStatus.OPEN.name() : issue.getStatus().name(),
+                issue.getSource() == null ? IssueSource.AI.name() : issue.getSource().name()
         );
     }
 
@@ -397,6 +555,10 @@ public class ChapterReviewService {
         return value == null ? "" : value.replaceAll("\\s+", "");
     }
 
+    private static String occurrenceKey(int start, int end, String quote) {
+        return start + ":" + end + ":" + (quote == null ? "" : quote);
+    }
+
     private static String shorten(String value, int max) {
         if (value == null) {
             return "";
@@ -413,5 +575,12 @@ public class ChapterReviewService {
 
     private record Located(ProofreadPayloadParser.ParsedIssue parsed,
                            ChapterIssueLocator.Location location) {
+    }
+
+    /**
+     * 一段待定位的意见集合，windowStart/windowEnd 限定它们的搜索范围。
+     */
+    private record Segment(int windowStart, int windowEnd,
+                           List<ProofreadPayloadParser.ParsedIssue> issues) {
     }
 }

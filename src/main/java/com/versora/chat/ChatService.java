@@ -13,6 +13,8 @@ import com.versora.chat.dto.ChatHistoryDto;
 import com.versora.chat.dto.ChatMessageDto;
 import com.versora.chat.dto.StreamEvent;
 import com.versora.common.BusinessException;
+import com.versora.glossary.GlossaryPromptBuilder;
+import com.versora.glossary.GlossaryService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
@@ -34,6 +36,7 @@ public class ChatService {
     private final ChatMessageMapper messageMapper;
     private final BookService bookService;
     private final ChapterService chapterService;
+    private final GlossaryService glossaryService;
     private final AiEditingService aiEditingService;
     private final AiSettings settings;
 
@@ -41,12 +44,14 @@ public class ChatService {
                        ChatMessageMapper messageMapper,
                        BookService bookService,
                        ChapterService chapterService,
+                       GlossaryService glossaryService,
                        AiEditingService aiEditingService,
                        AiSettings settings) {
         this.sessionMapper = sessionMapper;
         this.messageMapper = messageMapper;
         this.bookService = bookService;
         this.chapterService = chapterService;
+        this.glossaryService = glossaryService;
         this.aiEditingService = aiEditingService;
         this.settings = settings;
     }
@@ -79,8 +84,12 @@ public class ChatService {
                 : instruction);
 
         String systemPrompt = PromptFactory.systemPrompt(mode);
+        // 问答只读不写，不必带术语表；改写/续写类任务必须知道标准名，否则会造出第三种写法
+        String glossaryBlock = mode == EditMode.QA
+                ? ""
+                : GlossaryPromptBuilder.build(glossaryService.list(book.getId()), chapter.getContent());
         String userPrompt = PromptFactory.userPrompt(
-                book, chapter, mode, history, instruction, settings.maxChapterChars());
+                book, chapter, mode, history, instruction, settings.maxChapterChars(), glossaryBlock);
 
         SseEmitter emitter = new SseEmitter(settings.requestTimeoutMs());
         StringBuilder answer = new StringBuilder();

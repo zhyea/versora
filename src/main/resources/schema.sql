@@ -64,6 +64,7 @@ CREATE TABLE IF NOT EXISTS ai_setting (
 );
 
 -- 校对意见：quote_text 是正文里的真实片段，offsets 为 UTF-16 下标（与 JS slice 一致）
+-- source：AI = 模型校对（整体重算），GLOSSARY = 词典检查（按词典重算），两者互不清理
 CREATE TABLE IF NOT EXISTS chapter_issue (
     id           BIGINT AUTO_INCREMENT PRIMARY KEY,
     chapter_id   BIGINT        NOT NULL,
@@ -75,12 +76,17 @@ CREATE TABLE IF NOT EXISTS chapter_issue (
     suggestion   VARCHAR(2000),
     reason       VARCHAR(1000),
     status       VARCHAR(16)   NOT NULL DEFAULT 'OPEN',
+    source       VARCHAR(16)   NOT NULL DEFAULT 'AI',
     created_at   TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at   TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT fk_chapter_issue_chapter FOREIGN KEY (chapter_id) REFERENCES chapter (id) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS idx_chapter_issue_chapter ON chapter_issue (chapter_id, status);
+
+-- 兼容已存在的库：补列（幂等）
+ALTER TABLE chapter_issue ADD COLUMN IF NOT EXISTS source VARCHAR(16) DEFAULT 'AI' NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_chapter_issue_chapter_source ON chapter_issue (chapter_id, source);
 
 -- 正文快照：每采纳一条意见写一条，撤销按最近一条回滚
 CREATE TABLE IF NOT EXISTS chapter_revision (
@@ -95,3 +101,31 @@ CREATE TABLE IF NOT EXISTS chapter_revision (
 );
 
 CREATE INDEX IF NOT EXISTS idx_chapter_revision_chapter ON chapter_revision (chapter_id, id);
+
+-- 图书词典：书级维护的标准名（人物/地名/术语），删书级联
+CREATE TABLE IF NOT EXISTS book_glossary_entry (
+    id         BIGINT AUTO_INCREMENT PRIMARY KEY,
+    book_id    BIGINT       NOT NULL,
+    kind       VARCHAR(16)  NOT NULL DEFAULT 'OTHER',
+    canonical  VARCHAR(120) NOT NULL,
+    note       VARCHAR(500),
+    created_at TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_glossary_entry_book FOREIGN KEY (book_id) REFERENCES book (id) ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uk_glossary_entry_book_canonical ON book_glossary_entry (book_id, canonical);
+CREATE INDEX IF NOT EXISTS idx_glossary_entry_book ON book_glossary_entry (book_id, kind);
+
+-- 别名：VARIANT = 错写必须统一（命中即报）；NICKNAME = 合法称呼（只给模型提示，不报错）
+CREATE TABLE IF NOT EXISTS book_glossary_alias (
+    id         BIGINT AUTO_INCREMENT PRIMARY KEY,
+    entry_id   BIGINT       NOT NULL,
+    alias_text VARCHAR(120) NOT NULL,
+    handling   VARCHAR(16)  NOT NULL DEFAULT 'VARIANT',
+    created_at TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_glossary_alias_entry FOREIGN KEY (entry_id) REFERENCES book_glossary_entry (id) ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uk_glossary_alias_entry_text ON book_glossary_alias (entry_id, alias_text);
+CREATE INDEX IF NOT EXISTS idx_glossary_alias_text ON book_glossary_alias (alias_text);

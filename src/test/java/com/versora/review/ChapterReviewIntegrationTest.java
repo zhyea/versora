@@ -8,12 +8,18 @@ import com.versora.book.dto.ChapterDto;
 import com.versora.book.dto.ChapterSaveDto;
 import com.versora.book.Chapter;
 import com.versora.common.BusinessException;
+import com.versora.glossary.GlossaryService;
+import com.versora.glossary.dto.GlossaryAliasSaveDto;
+import com.versora.glossary.dto.GlossarySaveDto;
 import com.versora.review.dto.ChapterApplyResultDto;
 import com.versora.review.dto.ChapterIssueDto;
 import com.versora.review.dto.ChapterReviewDto;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+
+import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -33,6 +39,8 @@ class ChapterReviewIntegrationTest {
     private BookService bookService;
     @Autowired
     private ChapterService chapterService;
+    @Autowired
+    private GlossaryService glossaryService;
 
     @Test
     void persistsAppliesAndUndoesIssues() {
@@ -126,6 +134,98 @@ class ChapterReviewIntegrationTest {
                 .isInstanceOf(BusinessException.class)
                 .hasMessageContaining("找不到");
         assertThat(reviewService.review(chapter.getId()).issues().get(0).status()).isEqualTo("STALE");
+    }
+
+    @Test
+    void locatesChunkQuotesInsideTheirOwnWindow() {
+        String head = "他说要下雨。";
+        // 填充足够长，确保第二块的窗口外扩后仍够不到第一处「他说」
+        String filler = "无关内容。".repeat(80);
+        String tail = "他说别出门。";
+        Chapter chapter = newChapter(head + filler + tail);
+        String content = chapter.getContent();
+        int secondStart = head.length() + filler.length();
+
+        List<ChapterChunker.Chunk> plan = List.of(
+                new ChapterChunker.Chunk(0, 0, secondStart, content.substring(0, secondStart)),
+                new ChapterChunker.Chunk(1, secondStart, content.length(), content.substring(secondStart)));
+
+        Map<Integer, List<ProofreadPayloadParser.ParsedIssue>> collected = Map.of(
+                0, ProofreadPayloadParser.parse(issueBlock("他说", "他道")),
+                1, ProofreadPayloadParser.parse(issueBlock("他说", "他道")));
+
+        int saved = reviewService.persist(chapter, content, plan, collected);
+
+        assertThat(saved).isEqualTo(2);
+        assertThat(reviewService.review(chapter.getId()).issues())
+                .extracting(ChapterIssueDto::startOffset)
+                .containsExactly(0, secondStart);
+    }
+
+    @Test
+    void dropsQuotesPointingOutsideTheirChunkWindow() {
+        String head = "他说要下雨。";
+        String filler = "无关内容。".repeat(80);
+        String tail = "他说别出门。";
+        Chapter chapter = newChapter(head + filler + tail);
+        String content = chapter.getContent();
+        int secondStart = head.length() + filler.length();
+
+        List<ChapterChunker.Chunk> plan = List.of(
+                new ChapterChunker.Chunk(0, 0, secondStart, content.substring(0, secondStart)),
+                new ChapterChunker.Chunk(1, secondStart, content.length(), content.substring(secondStart)));
+
+        // 第二块却报了只出现在第一块的片段：跨窗口乱指不如不报
+        Map<Integer, List<ProofreadPayloadParser.ParsedIssue>> collected = Map.of(
+                1, ProofreadPayloadParser.parse(issueBlock("要下雨", "要下雪")));
+
+        assertThat(reviewService.persist(chapter, content, plan, collected)).isZero();
+        assertThat(reviewService.review(chapter.getId()).issues()).isEmpty();
+    }
+
+    private static String issueBlock(String quote, String suggestion) {
+        return """
+                #ISSUE
+                QUOTE: %s
+                SUGGESTION: %s
+                CATEGORY: TYPO
+                SEVERITY: HIGH
+                REASON: 测试
+                #END
+                """.formatted(quote, suggestion);
+    }
+
+    @Test
+    void modelProofreadKeepsGlossaryIssues() {
+        Chapter chapter = newChapter("张山既使很累，也来了。");
+        glossaryService.create(chapter.getBookId(), new GlossarySaveDto("PERSON", "张三", null,
+                List.of(new GlossaryAliasSaveDto("张山", "VARIANT"))));
+        reviewService.checkGlossary(chapter.getId());
+
+        String payload = """
+                #ISSUE
+                QUOTE: 既使
+                SUGGESTION: 即使
+                CATEGORY: TYPO
+                SEVERITY: HIGH
+                REASON: 错别字
+                #END
+                """;
+        reviewService.persist(chapter, chapter.getContent(), payload);
+
+        ChapterReviewDto after = reviewService.review(chapter.getId());
+        assertThat(after.issues()).filteredOn(issue -> "GLOSSARY".equals(issue.source()))
+                .singleElement()
+                .satisfies(issue -> assertThat(issue.quote()).isEqualTo("张山"));
+        assertThat(after.issues()).filteredOn(issue -> "AI".equals(issue.source()))
+                .singleElement()
+                .satisfies(issue -> assertThat(issue.quote()).isEqualTo("既使"));
+
+        // 再跑一轮模型校对：AI 意见被重算，词典意见不受影响
+        reviewService.persist(chapter, chapter.getContent(), payload);
+        assertThat(reviewService.review(chapter.getId()).issues())
+                .filteredOn(issue -> "GLOSSARY".equals(issue.source()))
+                .hasSize(1);
     }
 
     private Chapter newChapter(String content) {

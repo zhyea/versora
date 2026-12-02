@@ -11,6 +11,7 @@ public record ChapterIssueDto(
         String severity,
         String suggestion,
         String reason,
-        String status
+        String status,
+        String source
 ) {
 }

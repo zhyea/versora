@@ -17,6 +17,7 @@ public class ChapterIssue {
     private String suggestion;
     private String reason;
     private ChapterIssueStatus status;
+    private IssueSource source;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 
@@ -98,6 +99,14 @@ public class ChapterIssue {
 
     public void setStatus(ChapterIssueStatus status) {
         this.status = status;
+    }
+
+    public IssueSource getSource() {
+        return source;
+    }
+
+    public void setSource(IssueSource source) {
+        this.source = source;
     }
 
     public LocalDateTime getCreatedAt() {

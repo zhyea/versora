@@ -59,6 +59,31 @@ public final class ChapterIssueLocator {
     }
 
     /**
+     * 只在 [windowStart, windowEnd) 里定位，结果换算回全文坐标。
+     * <p>
+     * 分块校对必须用这个重载：像「他说」这种高频片段在全文里第一次出现的位置
+     * 往往不在当前块内，直接全文 indexOf 会把高亮标到别的段落去。
+     * 窗口内找不到就返回 missing，宁可不报，也不跨块乱指。
+     */
+    public static Location locate(String content, String quote, int windowStart, int windowEnd) {
+        if (content == null || content.isEmpty() || quote == null || quote.isEmpty()) {
+            return Location.missing();
+        }
+
+        int from = Math.max(0, Math.min(windowStart, content.length()));
+        int to = Math.max(from, Math.min(windowEnd, content.length()));
+        if (from == 0 && to == content.length()) {
+            return locate(content, quote);
+        }
+
+        Location local = locate(content.substring(from, to), quote);
+        if (!local.found()) {
+            return Location.missing();
+        }
+        return new Location(local.start() + from, local.end() + from);
+    }
+
+    /**
      * @param normalizePunctuation true 时把引号、破折号、全角标点折算成统一形式再比较
      */
     private static Location locateNormalized(String content, String quote, boolean normalizePunctuation) {

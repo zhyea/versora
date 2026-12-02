@@ -9,6 +9,7 @@ public enum IssueCategory {
     PUNCT("标点"),
     GRAMMAR("语法"),
     FACT("前后矛盾"),
+    TERM("术语"),
     REDUNDANT("冗余"),
     OTHER("其他");
 

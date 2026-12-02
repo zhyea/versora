@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.versora.glossary.GlossaryAliasMapper">
+
+    <resultMap id="aliasMap" type="com.versora.glossary.GlossaryAlias">
+        <id property="id" column="id"/>
+        <result property="entryId" column="entry_id"/>
+        <result property="alias" column="alias_text"/>
+        <result property="handling" column="handling"/>
+        <result property="createdAt" column="created_at"/>
+    </resultMap>
+
+    <select id="findByEntryId" resultMap="aliasMap">
+        SELECT id, entry_id, alias_text, handling, created_at
+        FROM book_glossary_alias
+        WHERE entry_id = #{entryId}
+        ORDER BY id ASC
+    </select>
+
+    <select id="findByBookId" resultMap="aliasMap">
+        SELECT a.id, a.entry_id, a.alias_text, a.handling, a.created_at
+        FROM book_glossary_alias a
+        JOIN book_glossary_entry e ON e.id = a.entry_id
+        WHERE e.book_id = #{bookId}
+        ORDER BY a.entry_id ASC, a.id ASC
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id" keyColumn="id">
+        INSERT INTO book_glossary_alias (entry_id, alias_text, handling, created_at)
+        VALUES (#{entryId}, #{alias}, #{handling}, CURRENT_TIMESTAMP)
+    </insert>
+
+    <delete id="deleteByEntryId">
+        DELETE FROM book_glossary_alias WHERE entry_id = #{entryId}
+    </delete>
+</mapper>

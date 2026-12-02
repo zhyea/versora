@@ -33,9 +33,22 @@ const CATEGORY_LABELS = {
   PUNCT: '标点',
   GRAMMAR: '语法',
   FACT: '前后矛盾',
+  TERM: '术语',
   REDUNDANT: '冗余',
   OTHER: '其他'
 }
+
+const GLOSSARY_KINDS = [
+  { code: 'PERSON', label: '人物' },
+  { code: 'PLACE', label: '地名' },
+  { code: 'TERM', label: '术语' },
+  { code: 'OTHER', label: '其他' }
+]
+
+const ALIAS_HANDLINGS = [
+  { code: 'VARIANT', label: '错写（需统一）' },
+  { code: 'NICKNAME', label: '合法称呼' }
+]
 
 const SEVERITY_LABELS = { HIGH: '高', MEDIUM: '中', LOW: '低' }
 const STATUS_LABELS = { OPEN: '待处理', APPLIED: '已采纳', IGNORED: '已忽略', STALE: '已失效' }
@@ -127,12 +140,27 @@ export function versoraApp() {
     undoAvailable: false,
     applyingIssueId: null,
     showHandled: false,
+    glossaryOpen: false,
+    glossaryBookId: null,
+    glossaryBookTitle: '',
+    glossaryEntries: [],
+    glossaryCounts: {},
+    glossaryLoading: false,
+    glossarySaving: false,
+    glossaryError: '',
+    glossaryFilter: '',
+    glossaryFormOpen: false,
+    glossaryEditingId: null,
+    glossaryForm: { kind: 'PERSON', canonical: '', note: '', aliases: [] },
+    glossaryKinds: GLOSSARY_KINDS,
+    aliasHandlings: ALIAS_HANDLINGS,
     proofreading: false,
     proofreadThinking: '',
     proofreadShowThinking: true,
     proofreadProgress: '',
     proofreadSeconds: 0,
     proofreadError: '',
+    proofreadFailedBlocks: 0,
     proofreadAbort: null,
     tip: { issue: null, x: 0, y: 0, above: false, pinned: false },
     toast: '',
@@ -142,6 +170,9 @@ export function versoraApp() {
     settingsError: '',
     modelOptions: [],
     modelsLoading: false,
+    modelPanelOpen: false,
+    modelFilter: '',
+    modelActiveIndex: -1,
     providerDrafts: {},
     settings: {
       provider: 'OLLAMA',
@@ -171,6 +202,15 @@ export function versoraApp() {
 
     get wordCount() {
       return countChars(this.activeChapter?.content)
+    },
+
+    /** 仅在用户主动输入时按关键词过滤；打开面板时清空关键词，保证全部模型可见 */
+    get filteredModelOptions() {
+      const keyword = this.modelFilter.trim().toLowerCase()
+      if (!keyword) {
+        return this.modelOptions
+      }
+      return this.modelOptions.filter((name) => name.toLowerCase().includes(keyword))
     },
 
     get modeLabel() {
@@ -215,6 +255,23 @@ export function versoraApp() {
 
     get staleIssueCount() {
       return this.issues.filter((item) => item.status === 'STALE').length
+    },
+
+    /** 词典按类型分组；搜索同时命中标准名、备注和别名。 */
+    get glossaryGroups() {
+      const keyword = this.glossaryFilter.trim().toLowerCase()
+      const entries = this.glossaryEntries.filter((entry) => {
+        if (!keyword) {
+          return true
+        }
+        return [entry.canonical, entry.note || '', ...(entry.aliases || []).map((alias) => alias.alias)]
+          .join(' ')
+          .toLowerCase()
+          .includes(keyword)
+      })
+      return GLOSSARY_KINDS
+        .map((kind) => ({ ...kind, items: entries.filter((entry) => entry.kind === kind.code) }))
+        .filter((group) => group.items.length)
     },
 
     /** 正文切片：普通段落 + 带 issue 的高亮片段，交给 x-for 渲染，避免用 x-html 拼字符串 */
@@ -578,6 +635,7 @@ export function versoraApp() {
       this.viewMode = 'review'
       this.proofreading = true
       this.proofreadError = ''
+      this.proofreadFailedBlocks = 0
       this.proofreadThinking = ''
       this.proofreadShowThinking = true
       this.proofreadProgress = ''
@@ -600,7 +658,12 @@ export function versoraApp() {
               this.proofreadProgress = event.text
             } else if (event.type === 'done') {
               completed = true
-              this.proofreadProgress = `校对完成 · ${event.issueCount ?? 0} 条意见`
+              const failed = event.failed ?? 0
+              const note = event.text ? ` · ${event.text}` : ''
+              this.proofreadFailedBlocks = failed
+              this.proofreadProgress = failed > 0
+                ? `校对完成 · ${event.issueCount ?? 0} 条意见 · ${failed} 块失败${note}`
+                : `校对完成 · ${event.issueCount ?? 0} 条意见${note}`
             } else if (event.type === 'error') {
               this.proofreadError = event.text || '校对失败'
             }
@@ -619,9 +682,14 @@ export function versoraApp() {
         this.proofreadAbort = null
         if (completed && this.activeChapter) {
           await this.loadIssues(this.activeChapter.id)
-          this.notify(this.openIssueCount
-            ? `校对完成，${this.openIssueCount} 条意见待处理`
-            : '校对完成，没有发现明确错误')
+          if (this.proofreadFailedBlocks > 0) {
+            this.proofreadError = `有 ${this.proofreadFailedBlocks} 块未能完成校对，当前结果不完整，建议重新校对本章`
+            this.notify(`校对部分完成，${this.proofreadFailedBlocks} 块失败`)
+          } else {
+            this.notify(this.openIssueCount
+              ? `校对完成，${this.openIssueCount} 条意见待处理`
+              : '校对完成，没有发现明确错误')
+          }
         }
       }
     },
@@ -766,7 +834,164 @@ export function versoraApp() {
       }
     },
 
-    severityClass(severity) {
+    async openGlossary(book) {
+      const target = book || this.activeBook
+      if (!target) {
+        return
+      }
+      this.glossaryOpen = true
+      this.glossaryBookId = target.id
+      this.glossaryBookTitle = target.title
+      this.glossaryFilter = ''
+      this.glossaryError = ''
+      this.glossaryEntries = []
+      this.cancelGlossaryForm()
+      await this.loadGlossary()
+    },
+
+    closeGlossary() {
+      if (this.glossarySaving) {
+        return
+      }
+      this.glossaryOpen = false
+      this.cancelGlossaryForm()
+    },
+
+    async loadGlossary() {
+      if (!this.glossaryBookId) {
+        return
+      }
+      this.glossaryLoading = true
+      try {
+        this.glossaryEntries = await api.glossary(this.glossaryBookId)
+        this.glossaryCounts = {
+          ...this.glossaryCounts,
+          [this.glossaryBookId]: this.glossaryEntries.length
+        }
+      } catch (error) {
+        this.glossaryError = error.message
+      } finally {
+        this.glossaryLoading = false
+      }
+    },
+
+    startGlossaryCreate() {
+      this.glossaryFormOpen = true
+      this.glossaryEditingId = null
+      this.glossaryForm = { kind: 'PERSON', canonical: '', note: '', aliases: [] }
+      this.glossaryError = ''
+      this.$nextTick(() => this.$refs.glossaryCanonical?.focus())
+    },
+
+    startGlossaryEdit(entry) {
+      if (!entry) {
+        return
+      }
+      this.glossaryFormOpen = true
+      this.glossaryEditingId = entry.id
+      this.glossaryForm = {
+        kind: entry.kind || 'OTHER',
+        canonical: entry.canonical,
+        note: entry.note || '',
+        aliases: (entry.aliases || []).map((alias) => ({
+          alias: alias.alias,
+          handling: alias.handling
+        }))
+      }
+      this.glossaryError = ''
+    },
+
+    cancelGlossaryForm() {
+      this.glossaryFormOpen = false
+      this.glossaryEditingId = null
+      this.glossaryError = ''
+    },
+
+    addGlossaryAlias() {
+      this.glossaryForm.aliases.push({ alias: '', handling: 'VARIANT' })
+    },
+
+    removeGlossaryAlias(index) {
+      this.glossaryForm.aliases.splice(index, 1)
+    },
+
+    async saveGlossaryEntry() {
+      const canonical = this.glossaryForm.canonical.trim()
+      if (!canonical || this.glossarySaving) {
+        return
+      }
+      const editing = this.glossaryEditingId != null
+      const body = {
+        kind: this.glossaryForm.kind,
+        canonical,
+        note: this.glossaryForm.note,
+        aliases: this.glossaryForm.aliases
+          .filter((row) => row.alias.trim())
+          .map((row) => ({ alias: row.alias.trim(), handling: row.handling }))
+      }
+      this.glossarySaving = true
+      this.glossaryError = ''
+      try {
+        if (editing) {
+          await api.updateGlossary(this.glossaryEditingId, body)
+        } else {
+          await api.createGlossary(this.glossaryBookId, body)
+        }
+        await this.loadGlossary()
+        this.cancelGlossaryForm()
+        this.notify(editing ? '词条已更新' : '词条已添加')
+      } catch (error) {
+        this.glossaryError = error.message
+      } finally {
+        this.glossarySaving = false
+      }
+    },
+
+    async deleteGlossaryEntry(entry) {
+      if (!entry) {
+        return
+      }
+      const aliasCount = (entry.aliases || []).length
+      if (!window.confirm(`删除词条「${entry.canonical}」及其 ${aliasCount} 个别名？已生成的词典意见不会自动撤回。`)) {
+        return
+      }
+      try {
+        await api.deleteGlossary(entry.id)
+        await this.loadGlossary()
+        this.notify('词条已删除')
+      } catch (error) {
+        this.glossaryError = error.message
+      }
+    },
+
+    /** 词典检查是确定性扫描，不调模型；先存盘，避免用旧正文算出来的偏移。 */
+    async checkGlossary() {
+      if (!this.activeChapter || this.proofreading || this.streaming) {
+        return
+      }
+      await this.saveChapter()
+      try {
+        const review = await api.glossaryCheck(this.activeChapter.id)
+        this.issues = review?.issues ?? []
+        this.undoAvailable = !!review?.undoAvailable
+        this.viewMode = 'review'
+        this.closeTip()
+        const open = review?.openCount ?? 0
+        this.notify(open ? `词典检查完成，${open} 条待处理` : '词典检查完成，没有发现不一致')
+      } catch (error) {
+        this.notify(error.message)
+        if (String(error.message || '').includes('词典为空') && this.activeBook) {
+          await this.openGlossary(this.activeBook)
+        }
+      }
+    },
+
+    severityClass(issue) {
+      const severity = typeof issue === 'string' ? issue : issue?.severity
+      const category = typeof issue === 'string' ? '' : issue?.category
+      if (category === 'TERM') {
+        return 'bg-indigo-100/80 decoration-indigo-400'
+      }
       if (severity === 'HIGH') {
         return 'bg-red-100/90 decoration-red-400'
       }
@@ -792,6 +1017,10 @@ export function versoraApp() {
 
     categoryLabel(code) {
       return CATEGORY_LABELS[code] || '其他'
+    },
+
+    categoryClass(code) {
+      return code === 'TERM' ? 'text-indigo-600' : 'text-stone-500'
     },
 
     statusLabel(code) {
@@ -908,6 +1137,7 @@ export function versoraApp() {
       this.settingsOpen = true
       this.settingsError = ''
       this.modelOptions = []
+      this.closeModelPanel()
       this.settingsLoading = true
       try {
         const saved = await api.aiSettings()
@@ -944,6 +1174,7 @@ export function versoraApp() {
         || (code === 'OLLAMA' ? 'http://localhost:11434' : 'https://api.openai.com/v1')
       this.settings.model = draft?.model || ''
       this.modelOptions = []
+      this.closeModelPanel()
       this.settingsError = ''
     },
 
@@ -954,7 +1185,61 @@ export function versoraApp() {
       }
       this.settings.baseUrl = preset.baseUrl
       this.modelOptions = []
+      this.closeModelPanel()
       this.settingsError = ''
+    },
+
+    openModelPanel() {
+      if (!this.modelOptions.length) {
+        return
+      }
+      this.modelFilter = ''
+      this.modelActiveIndex = -1
+      this.modelPanelOpen = true
+    },
+
+    closeModelPanel() {
+      this.modelPanelOpen = false
+      this.modelActiveIndex = -1
+    },
+
+    /** 用户手动输入时才按关键词过滤，避免已保存的模型名把其它候选全部过滤掉 */
+    onModelInput() {
+      this.modelFilter = this.settings.model || ''
+      this.modelActiveIndex = -1
+      this.modelPanelOpen = this.modelOptions.length > 0
+    },
+
+    pickModel(name) {
+      this.settings.model = name
+      this.settingsError = ''
+      this.closeModelPanel()
+    },
+
+    moveModelActive(step) {
+      if (!this.modelPanelOpen) {
+        this.openModelPanel()
+        return
+      }
+      const total = this.filteredModelOptions.length
+      if (!total) {
+        return
+      }
+      this.modelActiveIndex = (this.modelActiveIndex + step + total) % total
+      this.$nextTick(() => {
+        this.$refs.modelPanel
+          ?.querySelector(`[data-model-index="${this.modelActiveIndex}"]`)
+          ?.scrollIntoView({ block: 'nearest' })
+      })
+    },
+
+    chooseActiveModel() {
+      const name = this.filteredModelOptions[this.modelActiveIndex]
+      if (name) {
+        this.pickModel(name)
+      } else {
+        this.closeModelPanel()
+      }
     },
 
     async loadModels() {
@@ -970,13 +1255,20 @@ export function versoraApp() {
           apiKey: this.settings.apiKey || null
         })
         this.modelOptions = models || []
+        this.modelFilter = ''
+        this.modelActiveIndex = -1
         if (!this.modelOptions.length) {
           this.settingsError = '没有取到模型，请确认服务已启动，或直接手动填写模型名'
-        } else if (!this.settings.model) {
-          this.settings.model = this.modelOptions[0]
+          this.modelPanelOpen = false
+        } else {
+          if (!this.settings.model) {
+            this.settings.model = this.modelOptions[0]
+          }
+          this.modelPanelOpen = true
         }
       } catch (error) {
         this.modelOptions = []
+        this.closeModelPanel()
         this.settingsError = error.message
       } finally {
         this.modelsLoading = false

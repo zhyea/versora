@@ -21,6 +21,6 @@ public interface ChapterIssueMapper {
                       @Param("endOffset") int endOffset,
                       @Param("quote") String quote);
 
-    /** 重新校对时清掉上一轮的待处理/失效意见，已采纳与已忽略保留。 */
-    int deleteUnresolved(@Param("chapterId") Long chapterId);
+    /** 重新校对时只清掉同一来源的待处理/失效意见，已采纳与已忽略保留。 */
+    int deleteUnresolved(@Param("chapterId") Long chapterId, @Param("source") String source);
 }

@@ -6,7 +6,7 @@
   <title>Versora · AI 图书编辑工作台</title>
 </head>
 <body class="h-full overflow-hidden bg-stone-100 font-sans text-stone-800 antialiased">
-<div x-data="versoraApp()" x-init="init()" @keydown.escape.window="closeTip()" class="flex h-screen flex-col">
+<div x-data="versoraApp()" x-init="init()" @keydown.escape.window="glossaryOpen ? closeGlossary() : closeTip()" class="flex h-screen flex-col">
 
   <!-- 顶栏 -->
   <header class="flex h-14 shrink-0 items-center justify-between border-b border-stone-200 bg-white px-5">
@@ -108,6 +108,18 @@
                 <span class="text-sm leading-none">+</span>
                 <span>新增章节</span>
               </button>
+
+              <button type="button" @click="openGlossary(book)"
+                      class="mt-0.5 flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-[12px] text-stone-400 transition hover:bg-stone-50 hover:text-stone-700"
+                      title="维护本书人物、地名、术语的标准写法">
+                <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+                  <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5V5.5Z" stroke-linejoin="round"/>
+                  <path d="M8 7.5h7M8 10.5h5" stroke-linecap="round"/>
+                </svg>
+                <span>词典</span>
+                <span class="ml-auto text-[10px] tabular-nums text-stone-400"
+                      x-text="glossaryCounts[book.id] != null ? glossaryCounts[book.id] : ''"></span>
+              </button>
             </div>
           </div>
         </template>
@@ -191,6 +203,12 @@
                           class="rounded-md border border-stone-200 px-2.5 py-1.5 text-[11px] text-stone-600 transition hover:bg-stone-50">
                     撤销上次采纳
                   </button>
+                  <button type="button" @click="checkGlossary()"
+                          :disabled="proofreading || streaming"
+                          title="按本书词典扫描人名、地名的错写，不调用模型"
+                          class="rounded-md border border-stone-200 px-2.5 py-1.5 text-[11px] text-stone-600 transition hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-40">
+                    词典检查
+                  </button>
                   <button type="button" @click="proofreading ? stopProofread() : proofreadChapter()"
                           :disabled="streaming"
                           class="rounded-md px-3 py-1.5 text-[11px] font-medium transition disabled:cursor-not-allowed disabled:opacity-40"
@@ -228,7 +246,7 @@
               </div>
 
               <div x-show="reviewSegments.length" x-cloak data-review-text="1"
-                   class="whitespace-pre-wrap font-serif text-[16px] leading-8 text-stone-800"><template x-for="(segment, index) in reviewSegments" :key="index"><mark class="rounded-sm text-inherit" data-review-mark="1" :class="segment.issue ? severityClass(segment.issue.severity) + ' cursor-help px-0.5 underline decoration-2 underline-offset-4' : 'bg-transparent'" @mouseenter="segment.issue && showIssueTip($event, segment.issue)" @mouseleave="segment.issue && scheduleHideTip()" @click="segment.issue && pinIssueTip($event, segment.issue)"><span x-text="segment.text"></span></mark></template></div>
+                   class="whitespace-pre-wrap font-serif text-[16px] leading-8 text-stone-800"><template x-for="(segment, index) in reviewSegments" :key="index"><mark class="rounded-sm text-inherit" data-review-mark="1" :class="segment.issue ? severityClass(segment.issue) + ' cursor-help px-0.5 underline decoration-2 underline-offset-4' : 'bg-transparent'" @mouseenter="segment.issue && showIssueTip($event, segment.issue)" @mouseleave="segment.issue && scheduleHideTip()" @click="segment.issue && pinIssueTip($event, segment.issue)"><span x-text="segment.text"></span></mark></template></div>
 
               <div x-show="handledIssues.length" x-cloak class="mt-8 border-t border-stone-200 pt-4">
                 <button type="button" @click="showHandled = !showHandled"
@@ -597,22 +615,42 @@
 
       <div>
         <span class="mb-1.5 block text-[11px] font-medium text-stone-500">模型</span>
-        <div class="flex gap-2">
-          <input x-model="settings.model" list="ai-model-options" spellcheck="false"
-                 placeholder="如 qwen3.8:27b / deepseek-chat"
-                 class="min-w-0 flex-1 rounded-md border border-stone-300 px-3 py-2 font-mono text-[12px] text-stone-800 placeholder:font-sans placeholder:text-stone-300 focus:border-stone-900 focus:outline-none" />
-          <button type="button" @click="loadModels()"
-                  :disabled="modelsLoading || settingsLoading"
-                  class="shrink-0 rounded-md border border-stone-300 px-3 py-2 text-xs text-stone-600 transition hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-40"
-                  x-text="modelsLoading ? '拉取中…' : '拉取列表'"></button>
+        <div class="relative" @click.outside="closeModelPanel()">
+          <div class="flex gap-2">
+            <input x-model="settings.model" spellcheck="false"
+                   @focus="openModelPanel()"
+                   @click="$event.target.select()"
+                   @input="onModelInput()"
+                   @keydown.down.prevent="moveModelActive(1)"
+                   @keydown.up.prevent="moveModelActive(-1)"
+                   @keydown.enter.prevent="chooseActiveModel()"
+                   @keydown.escape="closeModelPanel()"
+                   placeholder="如 qwen3.8:27b / deepseek-chat"
+                   class="min-w-0 flex-1 rounded-md border border-stone-300 px-3 py-2 font-mono text-[12px] text-stone-800 placeholder:font-sans placeholder:text-stone-300 focus:border-stone-900 focus:outline-none" />
+            <button type="button" @click="loadModels()"
+                    :disabled="modelsLoading || settingsLoading"
+                    class="shrink-0 rounded-md border border-stone-300 px-3 py-2 text-xs text-stone-600 transition hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-40"
+                    x-text="modelsLoading ? '拉取中…' : '拉取列表'"></button>
+          </div>
+          <div x-show="modelPanelOpen" x-cloak x-ref="modelPanel"
+               class="absolute left-0 right-0 top-full z-10 mt-1 max-h-56 overflow-y-auto rounded-md border border-stone-200 bg-white py-1 shadow-lg">
+            <template x-for="(name, index) in filteredModelOptions" :key="name">
+              <button type="button" @click="pickModel(name)"
+                      :data-model-index="index"
+                      class="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left font-mono text-[12px] transition"
+                      :class="index === modelActiveIndex
+                        ? 'bg-stone-100 text-stone-900'
+                        : (name === settings.model ? 'text-stone-900' : 'text-stone-600 hover:bg-stone-50')">
+                <span class="truncate" x-text="name"></span>
+                <span x-show="name === settings.model" class="shrink-0 font-sans text-[10px] text-stone-400">当前</span>
+              </button>
+            </template>
+            <p x-show="!filteredModelOptions.length" x-cloak
+               class="px-3 py-1.5 text-[11px] text-stone-400">没有匹配的模型</p>
+          </div>
         </div>
-        <datalist id="ai-model-options">
-          <template x-for="name in modelOptions" :key="name">
-            <option :value="name"></option>
-          </template>
-        </datalist>
         <span x-show="modelOptions.length" x-cloak class="mt-1 block text-[11px] text-stone-400"
-              x-text="'已发现 ' + modelOptions.length + ' 个模型，可直接输入筛选'"></span>
+              x-text="'已发现 ' + modelOptions.length + ' 个模型，点击展开选择，或直接手填'"></span>
       </div>
 
       <div class="grid grid-cols-2 gap-3">
@@ -660,6 +698,175 @@
     </div>
   </aside>
 
+  <!-- 图书词典抽屉 -->
+  <div x-show="glossaryOpen" x-cloak x-transition.opacity
+       class="fixed inset-0 z-40 bg-stone-900/25" @click="closeGlossary()"></div>
+  <aside x-show="glossaryOpen" x-cloak
+         x-transition:enter="transition ease-out duration-200"
+         x-transition:enter-start="translate-x-full"
+         x-transition:enter-end="translate-x-0"
+         x-transition:leave="transition ease-in duration-150"
+         x-transition:leave-start="translate-x-0"
+         x-transition:leave-end="translate-x-full"
+         class="fixed inset-y-0 right-0 z-50 flex w-[480px] max-w-full flex-col border-l border-stone-200 bg-white shadow-2xl">
+    <div class="flex shrink-0 items-start justify-between border-b border-stone-100 px-5 py-4">
+      <div class="min-w-0">
+        <h2 class="text-sm font-semibold text-stone-900">图书词典</h2>
+        <p class="mt-0.5 truncate text-[11px] text-stone-400"
+           x-text="glossaryBookTitle ? '《' + glossaryBookTitle + '》 · 人名、地名、术语只认一个写法' : ''"></p>
+      </div>
+      <button type="button" @click="closeGlossary()"
+              class="flex h-7 w-7 shrink-0 items-center justify-center rounded text-stone-400 transition hover:bg-stone-100 hover:text-stone-900">×</button>
+    </div>
+
+    <div class="shrink-0 border-b border-stone-100 px-5 py-3">
+      <div class="flex gap-2">
+        <input x-model="glossaryFilter" spellcheck="false" placeholder="搜索标准名或别名"
+               class="min-w-0 flex-1 rounded-md border border-stone-300 px-3 py-2 text-[12px] text-stone-800 placeholder:text-stone-300 focus:border-stone-900 focus:outline-none" />
+        <button type="button" x-show="!glossaryFormOpen" @click="startGlossaryCreate()"
+                class="shrink-0 rounded-md bg-stone-900 px-3 py-2 text-[11px] font-medium text-white transition hover:bg-stone-700">
+          新增词条
+        </button>
+      </div>
+      <p class="mt-1.5 text-[11px] leading-5 text-stone-400">
+        「错写」命中即报错；「合法称呼」只告诉模型，不算错。检查是逐字扫描，不调用模型。
+      </p>
+    </div>
+
+    <div class="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
+      <!-- 新增 / 编辑 -->
+      <div x-show="glossaryFormOpen" x-cloak class="rounded-lg border border-stone-200 bg-stone-50/70 p-3">
+        <div class="flex items-center justify-between">
+          <p class="text-[12px] font-medium text-stone-700"
+             x-text="glossaryEditingId ? '编辑词条' : '新增词条'"></p>
+          <button type="button" @click="cancelGlossaryForm()"
+                  class="text-[11px] text-stone-400 transition hover:text-stone-700">取消</button>
+        </div>
+
+        <div class="mt-3 grid grid-cols-3 gap-2">
+          <label class="col-span-1 block">
+            <span class="mb-1 block text-[11px] font-medium text-stone-500">类型</span>
+            <select x-model="glossaryForm.kind"
+                    class="w-full rounded-md border border-stone-300 bg-white px-2 py-1.5 text-[12px] text-stone-800 focus:border-stone-900 focus:outline-none">
+              <template x-for="kind in glossaryKinds" :key="kind.code">
+                <option :value="kind.code" x-text="kind.label"></option>
+              </template>
+            </select>
+          </label>
+          <label class="col-span-2 block">
+            <span class="mb-1 block text-[11px] font-medium text-stone-500">标准名</span>
+            <input x-ref="glossaryCanonical" x-model="glossaryForm.canonical" spellcheck="false"
+                   placeholder="如 李明轩 / 临江镇"
+                   class="w-full rounded-md border border-stone-300 px-2 py-1.5 text-[12px] text-stone-800 placeholder:text-stone-300 focus:border-stone-900 focus:outline-none" />
+          </label>
+        </div>
+
+        <div class="mt-2">
+          <span class="mb-1 block text-[11px] font-medium text-stone-500">别名</span>
+          <template x-for="(row, index) in glossaryForm.aliases" :key="index">
+            <div class="mt-1.5 flex gap-1.5">
+              <input x-model="row.alias" spellcheck="false" placeholder="如 张山 / 三哥"
+                     class="min-w-0 flex-1 rounded-md border border-stone-300 px-2 py-1.5 text-[12px] text-stone-800 placeholder:text-stone-300 focus:border-stone-900 focus:outline-none" />
+              <select x-model="row.handling"
+                      class="w-[7.5rem] shrink-0 rounded-md border border-stone-300 bg-white px-2 py-1.5 text-[11px] text-stone-700 focus:border-stone-900 focus:outline-none">
+                <template x-for="handling in aliasHandlings" :key="handling.code">
+                  <option :value="handling.code" x-text="handling.label"></option>
+                </template>
+              </select>
+              <button type="button" @click="removeGlossaryAlias(index)"
+                      class="flex h-[30px] w-7 shrink-0 items-center justify-center rounded text-stone-400 transition hover:bg-stone-100 hover:text-red-600"
+                      title="移除别名">×</button>
+            </div>
+          </template>
+          <button type="button" @click="addGlossaryAlias()"
+                  class="mt-1.5 text-[11px] text-stone-500 transition hover:text-stone-800">+ 添加别名</button>
+        </div>
+
+        <label class="mt-2 block">
+          <span class="mb-1 block text-[11px] font-medium text-stone-500">备注（可选）</span>
+          <input x-model="glossaryForm.note" spellcheck="false" placeholder="如 男主角，别写成李明"
+                 class="w-full rounded-md border border-stone-300 px-2 py-1.5 text-[12px] text-stone-800 placeholder:text-stone-300 focus:border-stone-900 focus:outline-none" />
+        </label>
+
+        <div x-show="glossaryError" x-cloak x-text="glossaryError"
+             class="mt-2 rounded-md bg-red-50 px-2.5 py-1.5 text-[11px] leading-5 text-red-700"></div>
+
+        <div class="mt-3 flex justify-end gap-2">
+          <button type="button" @click="cancelGlossaryForm()" :disabled="glossarySaving"
+                  class="rounded-md border border-stone-200 px-2.5 py-1 text-[11px] text-stone-600 transition hover:bg-white disabled:opacity-40">
+            取消
+          </button>
+          <button type="button" @click="saveGlossaryEntry()"
+                  :disabled="glossarySaving || !glossaryForm.canonical.trim()"
+                  class="rounded-md bg-stone-900 px-3 py-1 text-[11px] font-medium text-white transition hover:bg-stone-700 disabled:cursor-not-allowed disabled:bg-stone-300"
+                  x-text="glossarySaving ? '保存中…' : '保存'"></button>
+        </div>
+      </div>
+
+      <div x-show="glossaryError && !glossaryFormOpen" x-cloak x-text="glossaryError"
+           class="rounded-md bg-red-50 px-3 py-2 text-[11px] leading-5 text-red-700"></div>
+
+      <p x-show="glossaryLoading" x-cloak class="py-6 text-center text-[11px] text-stone-400">读取中…</p>
+
+      <template x-for="group in glossaryGroups" :key="group.code">
+        <div>
+          <div class="mb-1.5 flex items-center gap-2">
+            <span class="text-[11px] font-medium uppercase tracking-widest text-stone-400" x-text="group.label"></span>
+            <span class="text-[10px] tabular-nums text-stone-300" x-text="group.items.length"></span>
+          </div>
+          <div class="space-y-1.5">
+            <template x-for="entry in group.items" :key="entry.id">
+              <div class="group rounded-md border border-stone-200 bg-white px-3 py-2">
+                <div class="flex items-start justify-between gap-2">
+                  <div class="min-w-0">
+                    <p class="truncate text-[13px] text-stone-800" x-text="entry.canonical"></p>
+                    <p x-show="entry.note" x-cloak class="mt-0.5 truncate text-[11px] text-stone-400"
+                       x-text="entry.note"></p>
+                  </div>
+                  <div class="flex shrink-0 gap-1 opacity-0 transition group-hover:opacity-100">
+                    <button type="button" @click="startGlossaryEdit(entry)"
+                            class="rounded px-1.5 py-0.5 text-[10px] text-stone-500 transition hover:bg-stone-100 hover:text-stone-800">编辑</button>
+                    <button type="button" @click="deleteGlossaryEntry(entry)"
+                            class="rounded px-1.5 py-0.5 text-[10px] text-red-500 transition hover:bg-red-50">删除</button>
+                  </div>
+                </div>
+                <div x-show="entry.aliases.length" x-cloak class="mt-1.5 flex flex-wrap gap-1">
+                  <template x-for="alias in entry.aliases" :key="alias.id">
+                    <span class="rounded px-1.5 py-0.5 text-[10px]"
+                          :class="alias.handling === 'VARIANT' ? 'bg-red-50 text-red-600' : 'bg-stone-100 text-stone-500'">
+                      <span x-text="alias.alias"></span>
+                      <span class="opacity-70" x-text="alias.handling === 'VARIANT' ? ' · 错写' : ' · 称呼'"></span>
+                    </span>
+                  </template>
+                </div>
+              </div>
+            </template>
+          </div>
+        </div>
+      </template>
+
+      <div x-show="!glossaryLoading && !glossaryFormOpen && !glossaryEntries.length" x-cloak
+           class="rounded-lg border border-dashed border-stone-300 px-4 py-8 text-center">
+        <p class="text-[12px] text-stone-500">词典还是空的</p>
+        <p class="mt-1 text-[11px] leading-5 text-stone-400">
+          先把主要人物、地名加进来，再回审阅页点「词典检查」，错写会直接变成待处理意见。
+        </p>
+      </div>
+
+      <p x-show="!glossaryLoading && glossaryEntries.length && !glossaryGroups.length" x-cloak
+         class="py-6 text-center text-[11px] text-stone-400">没有匹配的词条</p>
+    </div>
+
+    <div class="flex shrink-0 items-center justify-between border-t border-stone-100 px-5 py-3">
+      <span class="text-[11px] text-stone-400"
+            x-text="glossaryEntries.length ? '共 ' + glossaryEntries.length + ' 个词条' : '词典只作用于本书'"></span>
+      <button type="button" @click="closeGlossary()" :disabled="glossarySaving"
+              class="rounded-md border border-stone-200 px-3 py-1.5 text-xs text-stone-600 transition hover:bg-stone-50 disabled:opacity-40">
+        关闭
+      </button>
+    </div>
+  </aside>
+
   <!-- 校对意见浮层 -->
   <template x-if="tip.issue">
     <div data-issue-tip="1"
@@ -671,7 +878,7 @@
           <span class="rounded px-1.5 py-0.5 font-medium"
                 :class="severityChipClass(tip.issue.severity)"
                 x-text="severityLabel(tip.issue.severity)"></span>
-          <span class="text-stone-500" x-text="categoryLabel(tip.issue.category)"></span>
+          <span class="text-[11px]" :class="categoryClass(tip.issue.category)" x-text="categoryLabel(tip.issue.category)"></span>
         </div>
         <button type="button" @click="closeTip()"
                 class="-mr-1 -mt-1 flex h-5 w-5 items-center justify-center rounded text-stone-400 transition hover:bg-stone-100 hover:text-stone-700">×</button>

@@ -23,6 +23,8 @@ public final class PromptFactory {
                 2. 保持作者原有的叙事视角、人称与语气，不擅自改动情节与设定。
                 3. 使用简体中文，标点遵循中文规范；保留原有段落划分习惯。
                 4. 不编造原文没有出现的事实、人名与数据。
+                5. 若提供了【本书术语表】，人名、地名、术语一律使用表中的标准名；
+                   不要自行音译、改写，也不要使用表里标注为“错写”的写法。
                 """ + taskOf(mode);
     }
 
@@ -40,7 +42,7 @@ public final class PromptFactory {
 
     public static String userPrompt(Book book, Chapter chapter, EditMode mode,
                                     List<ChatMessage> history, String instruction,
-                                    int maxChapterChars) {
+                                    int maxChapterChars, String glossaryBlock) {
         StringBuilder sb = new StringBuilder(512);
         sb.append("【书籍】《").append(book.getTitle()).append('》');
         if (book.getGenre() != null && !book.getGenre().isBlank()) {
@@ -52,6 +54,9 @@ public final class PromptFactory {
         sb.append('\n');
 
         sb.append("【章节】第").append(chapter.getSeqNo()).append("章 ").append(chapter.getTitle()).append('\n');
+        if (glossaryBlock != null && !glossaryBlock.isBlank()) {
+            sb.append(glossaryBlock).append('\n');
+        }
 
         String content = chapter.getContent() == null ? "" : chapter.getContent();
         boolean truncated = content.length() > maxChapterChars;

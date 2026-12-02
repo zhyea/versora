@@ -13,13 +13,14 @@
         <result property="suggestion" column="suggestion"/>
         <result property="reason" column="reason"/>
         <result property="status" column="status"/>
+        <result property="source" column="source"/>
         <result property="createdAt" column="created_at"/>
         <result property="updatedAt" column="updated_at"/>
     </resultMap>
 
     <select id="findByChapterId" resultMap="issueMap">
         SELECT id, chapter_id, quote_text, start_offset, end_offset, category, severity,
-               suggestion, reason, status, created_at, updated_at
+               suggestion, reason, status, source, created_at, updated_at
         FROM chapter_issue
         WHERE chapter_id = #{chapterId}
         ORDER BY start_offset ASC, id ASC
@@ -27,17 +28,17 @@
 
     <select id="findById" resultMap="issueMap">
         SELECT id, chapter_id, quote_text, start_offset, end_offset, category, severity,
-               suggestion, reason, status, created_at, updated_at
+               suggestion, reason, status, source, created_at, updated_at
         FROM chapter_issue
         WHERE id = #{id}
     </select>
 
     <insert id="insert" useGeneratedKeys="true" keyProperty="id" keyColumn="id">
         INSERT INTO chapter_issue (chapter_id, quote_text, start_offset, end_offset,
-                                   category, severity, suggestion, reason, status,
+                                   category, severity, suggestion, reason, status, source,
                                    created_at, updated_at)
         VALUES (#{chapterId}, #{quote}, #{startOffset}, #{endOffset},
-                #{category}, #{severity}, #{suggestion}, #{reason}, #{status},
+                #{category}, #{severity}, #{suggestion}, #{reason}, #{status}, #{source},
                 CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
     </insert>
 
@@ -59,6 +60,7 @@
     <delete id="deleteUnresolved">
         DELETE FROM chapter_issue
         WHERE chapter_id = #{chapterId}
+          AND source = #{source}
           AND status IN ('OPEN', 'STALE')
     </delete>
 </mapper>

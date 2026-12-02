@@ -34,11 +34,12 @@ spring:
       base-url: http://localhost:11434
       chat:
         # Spring AI 2.x：Ollama 参数已从 chat.options.* 迁到 chat.*（旧路径仅作兼容映射）
-        # 本机已装：qwen3.8:27b / gemma4:26b / qwen3.6:latest / deepseek-r1:8b
-        # 可用 --spring.ai.ollama.chat.model=gemma4:26b 临时覆盖
-        model: "qwen3.8:27b"
+        # 默认选 gemma4:latest（6.6GB，128K 训练上下文）：16GB 卡可全量 GPU。
+        # 注意 qwen3.8:27b / gemma4:26b / qwen3.6:latest 均 ≥17GB，本机 16GB 显存放不下，
+        # 32768 上下文会在 llama-server 启动阶段 cudaMalloc OOM（实测 24576 可起，32768 必崩）。
+        model: "gemma4:latest"
         temperature: 0.7
-        num-ctx: 32768
+        num-ctx: 65536
 
 mybatis:
   mapper-locations: classpath:mapper/*.xml
@@ -58,10 +59,20 @@ versora:
     thinking: true
     # 携带的历史对话条数上限
     history-limit: 12
-    # 单次送入模型的章节正文上限（字符），超出则截断
+    # 普通编辑（对话区）单次送入模型的章节正文上限（字符），超出则截断。
+    # 校对路径不吃这个值，改由 versora.review.chunk-chars 分块，见 ChapterReviewService。
     max-chapter-chars: 12000
     # SSE 连接超时
     request-timeout-ms: 300000
+  review:
+    # 单块字符上限：章节超过它就走分块串行校对，不再整段弃掉
+    chunk-chars: 8000
+    # 相邻块重叠字符，保证跨块边界的那处错误至少完整出现一次
+    chunk-overlap: 200
+    # 单章最多切多少块，超出只校前 N 块并在结果里明确告知
+    max-chunks: 40
+    # 单块超时；SSE 总超时按「块数 × 本值」放大
+    chunk-timeout-ms: 240000
 
 logging:
   level:

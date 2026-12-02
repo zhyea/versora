@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.versora.glossary.GlossaryEntryMapper">
+
+    <resultMap id="entryMap" type="com.versora.glossary.GlossaryEntry">
+        <id property="id" column="id"/>
+        <result property="bookId" column="book_id"/>
+        <result property="kind" column="kind"/>
+        <result property="canonical" column="canonical"/>
+        <result property="note" column="note"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+
+    <select id="findByBookId" resultMap="entryMap">
+        SELECT id, book_id, kind, canonical, note, created_at, updated_at
+        FROM book_glossary_entry
+        WHERE book_id = #{bookId}
+        ORDER BY canonical ASC, id ASC
+    </select>
+
+    <select id="findById" resultMap="entryMap">
+        SELECT id, book_id, kind, canonical, note, created_at, updated_at
+        FROM book_glossary_entry
+        WHERE id = #{id}
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id" keyColumn="id">
+        INSERT INTO book_glossary_entry (book_id, kind, canonical, note, created_at, updated_at)
+        VALUES (#{bookId}, #{kind}, #{canonical}, #{note}, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+    </insert>
+
+    <update id="update">
+        UPDATE book_glossary_entry
+        SET kind       = #{kind},
+            canonical  = #{canonical},
+            note       = #{note},
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = #{id}
+    </update>
+
+    <delete id="deleteById">
+        DELETE FROM book_glossary_entry WHERE id = #{id}
+    </delete>
+</mapper>

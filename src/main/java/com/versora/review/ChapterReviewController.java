@@ -34,6 +34,12 @@ public class ChapterReviewController {
         return ApiResponse.ok(reviewService.review(chapterId));
     }
 
+    /** 词典检查：确定性扫描，不调模型，结果写进同一套意见里（source=GLOSSARY）。 */
+    @PostMapping("/chapters/{chapterId}/glossary-check")
+    public ApiResponse<ChapterReviewDto> glossaryCheck(@PathVariable Long chapterId) {
+        return ApiResponse.ok(reviewService.checkGlossary(chapterId));
+    }
+
     @PostMapping("/chapters/{chapterId}/undo")
     public ApiResponse<ChapterApplyResultDto> undo(@PathVariable Long chapterId) {
         return ApiResponse.ok(reviewService.undo(chapterId));

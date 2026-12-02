@@ -114,6 +114,16 @@ export const api = {
   undoChapter: (chapterId) =>
     request(`/api/chapters/${chapterId}/undo`, { method: 'POST' }),
 
+  glossary: (bookId) => request(`/api/books/${bookId}/glossary`),
+  createGlossary: (bookId, body) =>
+    request(`/api/books/${bookId}/glossary`, { method: 'POST', body: JSON.stringify(body) }),
+  updateGlossary: (entryId, body) =>
+    request(`/api/glossary/${entryId}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteGlossary: (entryId) =>
+    request(`/api/glossary/${entryId}`, { method: 'DELETE' }),
+  glossaryCheck: (chapterId) =>
+    request(`/api/chapters/${chapterId}/glossary-check`, { method: 'POST' }),
+
   previewImport: (file, options = {}) => {
     const form = new FormData()
     form.append('file', file)

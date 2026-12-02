@@ -80,10 +80,15 @@ spring:
     ollama:
       base-url: http://localhost:11434
       chat:
-        model: "qwen3.8:27b"
+        # 16GB 显存的安全选择：6.6GB 权重 + 128K 训练上下文，可全量 GPU
+        model: "gemma4:latest"
         temperature: 0.7
-        num-ctx: 32768
+        num-ctx: 65536
 ```
+
+> 已播种过的库不会自动跟随 yml 变化，要在设置抽屉里改一次，或删掉 `data/versora.mv.db` 重新播种。
+> 本机 16GB 显存跑不了 ≥17GB 的模型（qwen3.8:27b / gemma4:26b / qwen3.6:latest）：32768 上下文会在
+> llama-server 启动阶段 `cudaMalloc failed`，实测 24576 可起、32768 必崩。
 
 > API Key 仅用于请求头，接口返回只给 `hasApiKey`，不回传明文。
 
@@ -109,6 +114,11 @@ spring:
 | POST | `/api/chapter-issues/{id}/apply` | 采纳一条意见，替换正文并保存 |
 | PUT | `/api/chapter-issues/{id}/status` | 忽略 / 恢复意见（`IGNORED` / `OPEN`） |
 | POST | `/api/chapters/{id}/undo` | 撤销上一次采纳，恢复正文快照 |
+| GET | `/api/books/{id}/glossary` | 图书词典（词条 + 别名） |
+| POST | `/api/books/{id}/glossary` | 新增词条（标准名 + 别名，别名整体提交） |
+| PUT | `/api/glossary/{id}` | 覆盖保存词条与别名 |
+| DELETE | `/api/glossary/{id}` | 删除词条（级联别名） |
+| POST | `/api/chapters/{id}/glossary-check` | 词典扫描，命中的错写别名为 `TERM` 意见 |
 | GET | `/api/ai/settings` | 当前模型配置（API Key 只回 `hasApiKey`） |
 | PUT | `/api/ai/settings` | 保存供应商 / 地址 / Key / 模型 / 温度 / 思考开关 |
 | POST | `/api/ai/models` | 按供应商拉取可用模型列表 |
@@ -139,7 +149,7 @@ spring:
 - **链路**：`AiEditingService` 按当前配置分发。Ollama 走原生 `/api/chat`（`message.thinking`），OpenAI 兼容走 `/chat/completions`（`delta.reasoning_content` / `delta.reasoning`）；两条都直读原始流，不经 `ChatClient` 封装。
 - **请求**：Ollama 请求体带 `"think": true`；OpenAI 兼容链路由前端开关控制是否转发 reasoning 片段。
 - **事件**：SSE 先流若干条 `thinking`，再流 `delta`，最后 `done`。思考内容**不落库**，只保留在当次会话的页面上。
-- **开关**：设置抽屉里的「显示思考过程」（首次启动默认取 `versora.ai.thinking`）。不支持思考的模型（如 `gemma4`）建议关闭。
+- **开关**：设置抽屉里的「显示思考过程」（首次启动默认取 `versora.ai.thinking`）。当前默认的 `gemma4` 支持思考（默认级别为开），实测先思考再吐正文；换成不支持思考的模型时关掉即可。
 - **前端**：思考区默认展开、限高 240px 并自动跟随最新一行，结束后可折叠；首字到达前显示「模型正在思考… 已等待 N 秒」。
 
 ## 校对与高亮
@@ -147,11 +157,23 @@ spring:
 中栏顶部「编辑 / 审阅」切换。审阅视图把正文切成普通片段与意见片段：意见按严重程度着色，悬停出修改卡，卡片里可直接「采纳 / 忽略」。
 
 - **结构化输出**：`/api/chapters/{id}/proofread` 用固定块格式（`#ISSUE` / `QUOTE` / `SUGGESTION` / `CATEGORY` / `SEVERITY` / `REASON` / `#END`），避免中文引号破坏 JSON；解析在 `ProofreadPayloadParser`。
-- **定位**：先逐字匹配，失败后退化为忽略空白、再折叠中英文引号/破折号；命中后存正文真实区间，`start/end` 是 UTF-16 下标，与前端 `slice` 一致。
-- **去重**：同一片段只留一条，区间重叠保留靠前那条；已采纳 / 已忽略的片段再次校对不会重复报。
+- **分块**：章节超过 `versora.review.chunk-chars`（默认 8000 字）时，按「段落 → 换行 → 句末标点 → 硬切」四级回退切成带 200 字重叠的块（`ChapterChunker`），串行调用后合并再统一落库。单块失败不连坐，`done` 事件用 `failed` 告知结果是残缺的；SSE 总超时按块数放大。
+- **定位**：先逐字匹配，失败后退化为忽略空白、再折叠中英文引号/破折号；分块时搜索范围限定在本块的窗口内（外扩一个重叠区），避免「他说」这类高频片段跳到别的段落。命中后存正文真实区间，`start/end` 是 UTF-16 下标，与前端 `slice` 一致。
+- **去重**：同一区间只留一条，区间重叠保留靠前那条；同一段文字出现在不同位置会各报一条（分块后两处都得改）；已采纳 / 已忽略的片段再次校对不会重复报。
 - **采纳**：替换正文并写 `chapter_revision` 快照，同时重新定位其余待处理意见；找不到原文的标 `STALE`，接口返回 409 并提示重新校对。
 - **撤销**：按快照回滚最近一次采纳；若采纳后正文被手动改过，拒绝撤销，避免覆盖作者改动。
 - **落库**：`chapter_issue`（意见与状态）+ `chapter_revision`（正文快照），删除章节时级联清理。
+
+## 图书词典
+
+书级维护人名、地名、术语的唯一写法，解决同一人物/地名前后不一致。
+
+- **入口**：左栏书籍下「词典」，右侧抽屉增删改；词条 = 标准名 + 类型 + 别名 + 备注。
+- **别名分两类**：`错写`（命中即报，可采纳替换）、`合法称呼`（老张、三哥、沪，只注入提示词，不报错）。
+- **检查**：审阅页「词典检查」逐字扫描本章，命中写成 `TERM` 意见（`source=GLOSSARY`），不调用模型；同一位置忽略/采纳过的不会反复报。
+- **注入**：校对按块注入本章相关词条；润色 / 改写 / 续写注入全书词条（上限 1200 字），QA 不带。
+- **隔离**：模型校对重算只清 `source=AI` 的意见，词典检查只清 `source=GLOSSARY`，互不覆盖。
+- **边界**：不做全书一键批量替换，只能逐条采纳；把正确写法误登记成「错写」会反向改坏正文，保存前靠人工确认。
 
 ## 数据
 
@@ -173,6 +195,6 @@ mvn -B test                           # 后端编译 + 拆章 / 校对定位 / �
 - API Key 以明文存在本机 H2 的 `ai_setting` 表（只用于服务端请求头，接口不回传明文）
 - 导入只支持纯文本类格式，不支持 docx / epub
 - 预览不允许逐条改章节标题或手动合并章节，参数可调但边界不可编辑
-- 单轮章节上下文，超长正文按 `versora.ai.max-chapter-chars` 截断
+- 编辑对话为单轮章节上下文，超长正文按 `versora.ai.max-chapter-chars` 截断；**校对不再截断**，改由 `versora.review.chunk-chars` 分块
 - 会话按章节复用最近一条，不做多会话管理
 - 「替换正文」为整体覆盖，无版本历史；仅校对采纳有正文快照可逐次撤销
