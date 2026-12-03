@@ -50,6 +50,7 @@ public class ChapterReviewService {
     private final ChapterService chapterService;
     private final BookService bookService;
     private final GlossaryService glossaryService;
+    private final ReviewWhitelistService whitelistService;
     private final ChapterIssueMapper issueMapper;
     private final ChapterRevisionMapper revisionMapper;
     private final ChapterIssueMarker issueMarker;
@@ -60,6 +61,7 @@ public class ChapterReviewService {
     public ChapterReviewService(ChapterService chapterService,
                                 BookService bookService,
                                 GlossaryService glossaryService,
+                                ReviewWhitelistService whitelistService,
                                 ChapterIssueMapper issueMapper,
                                 ChapterRevisionMapper revisionMapper,
                                 ChapterIssueMarker issueMarker,
@@ -69,6 +71,7 @@ public class ChapterReviewService {
         this.chapterService = chapterService;
         this.bookService = bookService;
         this.glossaryService = glossaryService;
+        this.whitelistService = whitelistService;
         this.issueMapper = issueMapper;
         this.revisionMapper = revisionMapper;
         this.issueMarker = issueMarker;
@@ -121,7 +124,9 @@ public class ChapterReviewService {
         });
 
         List<GlossaryEntry> glossary = glossaryService.list(book.getId());
-        String systemPrompt = ProofreadPromptFactory.systemPrompt();
+        // 白名单只在系统提示里提示一次；落库前的硬否决在 persistSegments 里按书重新读一遍
+        String systemPrompt = ProofreadPromptFactory.systemPrompt(
+                ReviewWhitelistService.promptBlock(whitelistService.listApplicable(book.getId())));
 
         Flux<StreamChunk> pipeline = Flux.fromIterable(plan).concatMap(chunk -> {
             if (closed.get()) {
@@ -245,6 +250,7 @@ public class ChapterReviewService {
      */
     private int persistSegments(Chapter chapter, String content, List<Segment> segments) {
         List<ChapterIssue> existing = issueMapper.findByChapterId(chapter.getId());
+        List<ReviewWhitelistTerm> whitelist = whitelistService.listApplicable(chapter.getBookId());
         Set<String> settledQuotes = new HashSet<>();
         for (ChapterIssue issue : existing) {
             // 只参考模型自己上一轮的结论；词典意见的采纳/忽略不应影响 AI 校对
@@ -285,6 +291,13 @@ public class ChapterReviewService {
                 continue;
             }
             if (actual.length() > 400 || item.parsed().suggestion().length() > 2000) {
+                continue;
+            }
+            // 白名单硬否决：模型动到方言 / 古语 / 专名就直接丢，不落库也不占高亮位
+            IssueVeto.Decision veto = IssueVeto.check(actual, item.parsed().suggestion(), whitelist);
+            if (veto.vetoed()) {
+                log.info("白名单否决：{} → {}（命中「{}」·{}）", actual, item.parsed().suggestion(),
+                        veto.term(), veto.kindLabel());
                 continue;
             }
             // 意见区间重叠会让高亮错位，保留靠前的一条
@@ -506,6 +519,8 @@ public class ChapterReviewService {
     }
 
     private static ChapterIssueDto toDto(ChapterIssue issue) {
+        // 单字替换标记现算：库里不存，正文改动后自动随之更新
+        IssueVeto.SingleCharEdit edit = IssueVeto.singleCharEdit(issue.getQuote(), issue.getSuggestion());
         return new ChapterIssueDto(
                 issue.getId(),
                 issue.getChapterId(),
@@ -518,7 +533,10 @@ public class ChapterReviewService {
                 issue.getSuggestion(),
                 issue.getReason(),
                 issue.getStatus() == null ? ChapterIssueStatus.OPEN.name() : issue.getStatus().name(),
-                issue.getSource() == null ? IssueSource.AI.name() : issue.getSource().name()
+                issue.getSource() == null ? IssueSource.AI.name() : issue.getSource().name(),
+                edit.single(),
+                edit.from(),
+                edit.to()
         );
     }
 

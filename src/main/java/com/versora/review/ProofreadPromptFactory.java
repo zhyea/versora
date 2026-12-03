@@ -13,7 +13,14 @@ public final class ProofreadPromptFactory {
     }
 
     public static String systemPrompt() {
-        return """
+        return systemPrompt("");
+    }
+
+    /**
+     * @param whitelistBlock 【本书合法用词】段落，可为空。为空时与旧版提示词完全一致。
+     */
+    public static String systemPrompt(String whitelistBlock) {
+        String base = """
                 你是一位资深的中文图书校对编辑，只做纠错，不做风格改写。
                 通读正文，找出确定的错别字、标点误用、语法错误、前后矛盾与明显冗余，按下面的块格式逐条输出。
 
@@ -36,6 +43,11 @@ public final class ProofreadPromptFactory {
                    CATEGORY 用 TERM，SUGGESTION 只把该名称换成标准名；“合法称呼”列属于正常行文，不要报。
                 8. 没有发现确定错误时，只输出一行：NO_ISSUES
                 """;
+        if (whitelistBlock == null || whitelistBlock.isBlank()) {
+            return base;
+        }
+        return base + "\n" + whitelistBlock
+                + "9. 【本书合法用词】里列出的词属于正常行文，不得作为错误报出，也不得在 SUGGESTION 里改动。\n";
     }
 
     /**

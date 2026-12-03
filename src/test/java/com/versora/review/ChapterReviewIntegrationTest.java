@@ -183,6 +183,28 @@ class ChapterReviewIntegrationTest {
         assertThat(reviewService.review(chapter.getId()).issues()).isEmpty();
     }
 
+    @Test
+    void exposesSingleCharFlagOnIssues() {
+        Chapter chapter = newChapter("殿中妙舞正函，笙歌细细。");
+        reviewService.persist(chapter, chapter.getContent(), issueBlock("妙舞正函", "妙舞正酣"));
+
+        ChapterIssueDto issue = reviewService.review(chapter.getId()).issues().get(0);
+        assertThat(issue.singleCharEdit()).isTrue();
+        assertThat(issue.changeFrom()).isEqualTo("函");
+        assertThat(issue.changeTo()).isEqualTo("酣");
+    }
+
+    @Test
+    void doesNotFlagLongerRewrites() {
+        Chapter chapter = newChapter("殿中妙舞正函，笙歌细细。");
+        reviewService.persist(chapter, chapter.getContent(), issueBlock("妙舞正函", "殿中妙舞正酣连绵"));
+
+        ChapterIssueDto issue = reviewService.review(chapter.getId()).issues().get(0);
+        assertThat(issue.singleCharEdit()).isFalse();
+        assertThat(issue.changeFrom()).isNull();
+        assertThat(issue.changeTo()).isNull();
+    }
+
     private static String issueBlock(String quote, String suggestion) {
         return """
                 #ISSUE

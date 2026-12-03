@@ -124,6 +124,19 @@ export const api = {
   glossaryCheck: (chapterId) =>
     request(`/api/chapters/${chapterId}/glossary-check`, { method: 'POST' }),
 
+  // 专名体检要调模型，用 POST；忽略表按书存
+  properNouns: (chapterId) =>
+    request(`/api/chapters/${chapterId}/proper-nouns`, { method: 'POST' }),
+  ignoreProperNoun: (bookId, term) =>
+    request(`/api/books/${bookId}/proper-noun-ignores`, {
+      method: 'POST',
+      body: JSON.stringify({ term })
+    }),
+  unignoreProperNoun: (bookId, term) =>
+    request(`/api/books/${bookId}/proper-noun-ignores?term=${encodeURIComponent(term)}`, {
+      method: 'DELETE'
+    }),
+
   previewImport: (file, options = {}) => {
     const form = new FormData()
     form.append('file', file)

@@ -21,6 +21,9 @@
         <java.version>25</java.version>
         <spring-ai.version>2.1.0</spring-ai.version>
         <mybatis-spring-boot.version>4.1.0</mybatis-spring-boot.version>
+        <!-- 真调模型的评测不进默认门禁：mvn test 只跑确定性用例。
+             手动跑评测：-Dtest.excludedGroups=none -Dgroups=model -->
+        <test.excludedGroups>model</test.excludedGroups>
     </properties>
 
     <dependencyManagement>
@@ -77,6 +80,13 @@
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <excludedGroups>${test.excludedGroups}</excludedGroups>
+                </configuration>
             </plugin>
         </plugins>
     </build>

@@ -139,6 +139,8 @@ export function versoraApp() {
     issuesLoading: false,
     undoAvailable: false,
     applyingIssueId: null,
+    // 单字替换需要二次确认：存正在等确认的 issue id，null 表示没有
+    confirmApplyId: null,
     showHandled: false,
     glossaryOpen: false,
     glossaryBookId: null,
@@ -147,13 +149,17 @@ export function versoraApp() {
     glossaryCounts: {},
     glossaryLoading: false,
     glossarySaving: false,
-    glossaryError: '',
-    glossaryFilter: '',
+    glossaryError: '',    glossaryFilter: '',
     glossaryFormOpen: false,
     glossaryEditingId: null,
     glossaryForm: { kind: 'PERSON', canonical: '', note: '', aliases: [] },
     glossaryKinds: GLOSSARY_KINDS,
     aliasHandlings: ALIAS_HANDLINGS,
+    // 专名体检：候选是「正文里的实际写法」，正确写法由人填
+    properNounOpen: false,
+    properNounLoading: false,
+    properNounError: '',
+    properNounItems: [],
     proofreading: false,
     proofreadThinking: '',
     proofreadShowThinking: true,
@@ -719,6 +725,9 @@ export function versoraApp() {
         Math.max(12, window.innerWidth - width - 12)
       )
       const above = rect.top > 260
+      if (this.tip.issue?.id !== issue.id) {
+        this.confirmApplyId = null
+      }
       this.tip = {
         issue,
         x: left,
@@ -751,6 +760,7 @@ export function versoraApp() {
 
     closeTip() {
       clearTimeout(this.tipTimer)
+      this.confirmApplyId = null
       this.tip = { issue: null, x: 0, y: 0, above: false, pinned: false }
     },
 
@@ -771,6 +781,12 @@ export function versoraApp() {
       if (!issue || this.applyingIssueId) {
         return
       }
+      // 单字替换先落到确认态，第二次点击才真正提交：一个字之差读起来仍然通顺，手滑一次就改坏了
+      if (issue.singleCharEdit && this.confirmApplyId !== issue.id) {
+        this.confirmApplyId = issue.id
+        return
+      }
+      this.confirmApplyId = null
       this.applyingIssueId = issue.id
       try {
         const result = await api.applyIssue(issue.id)
@@ -784,6 +800,10 @@ export function versoraApp() {
       } finally {
         this.applyingIssueId = null
       }
+    },
+
+    cancelApplyConfirm() {
+      this.confirmApplyId = null
     },
 
     async ignoreIssue(issue) {
@@ -986,8 +1006,79 @@ export function versoraApp() {
       }
     },
 
-    severityClass(issue) {
-      const severity = typeof issue === 'string' ? issue : issue?.severity
+    /** 专名体检：模型按形态挑专名，正确写法由人在抽屉里填，填完进词典。 */
+    async openProperNouns() {
+      if (!this.activeChapter || !this.activeBook || this.proofreading || this.streaming) {
+        return
+      }
+      // 先存盘：体检读的是库里的正文，未保存的修改不算
+      await this.saveChapter()
+      this.properNounOpen = true
+      this.properNounLoading = true
+      this.properNounError = ''
+      this.properNounItems = []
+      try {
+        const items = await api.properNouns(this.activeChapter.id)
+        this.properNounItems = (items ?? []).map((item) => ({
+          term: item.term,
+          count: item.count,
+          context: item.context,
+          correct: '',
+          kind: 'OTHER',
+          saving: false
+        }))
+      } catch (error) {
+        this.properNounError = error.message
+      } finally {
+        this.properNounLoading = false
+      }
+    },
+
+    closeProperNouns() {
+      this.properNounOpen = false
+      this.properNounError = ''
+    },
+
+    /** 留空 = 原文写法就是对的，只收录不报错；填了 = 原文是错写，登记为 VARIANT。 */
+    async registerProperNoun(item) {
+      if (!item || item.saving || !this.activeBook) {
+        return
+      }
+      const correct = (item.correct || '').trim()
+      const canonical = correct || item.term
+      const aliases = correct && correct !== item.term
+        ? [{ alias: item.term, handling: 'VARIANT' }]
+        : []
+      item.saving = true
+      try {
+        await api.createGlossary(this.activeBook.id, {
+          kind: item.kind,
+          canonical,
+          note: '专名体检登记',
+          aliases
+        })
+        this.properNounItems = this.properNounItems.filter((entry) => entry !== item)
+        this.notify(aliases.length ? `已登记：${item.term} → ${canonical}` : `已收入词典：${canonical}`)
+      } catch (error) {
+        this.notify(error.message)
+      } finally {
+        item.saving = false
+      }
+    },
+
+    async ignoreProperNoun(item) {
+      if (!item || !this.activeBook) {
+        return
+      }
+      try {
+        await api.ignoreProperNoun(this.activeBook.id, item.term)
+        this.properNounItems = this.properNounItems.filter((entry) => entry !== item)
+      } catch (error) {
+        this.notify(error.message)
+      }
+    },
+
+    severityClass(issue) {      const severity = typeof issue === 'string' ? issue : issue?.severity
       const category = typeof issue === 'string' ? '' : issue?.category
       if (category === 'TERM') {
         return 'bg-indigo-100/80 decoration-indigo-400'

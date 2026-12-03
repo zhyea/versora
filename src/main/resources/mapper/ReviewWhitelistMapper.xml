@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.versora.review.ReviewWhitelistMapper">
+
+    <resultMap id="whitelistMap" type="com.versora.review.ReviewWhitelistTerm">
+        <id property="id" column="id"/>
+        <result property="bookId" column="book_id"/>
+        <result property="term" column="term"/>
+        <result property="kind" column="kind"/>
+        <result property="note" column="note"/>
+        <result property="createdAt" column="created_at"/>
+    </resultMap>
+
+    <select id="findApplicable" resultMap="whitelistMap">
+        SELECT id, book_id, term, kind, note, created_at
+        FROM review_whitelist
+        WHERE book_id = #{bookId} OR book_id IS NULL
+        ORDER BY book_id DESC, id ASC
+    </select>
+
+    <select id="findById" resultMap="whitelistMap">
+        SELECT id, book_id, term, kind, note, created_at
+        FROM review_whitelist
+        WHERE id = #{id}
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id" keyColumn="id">
+        INSERT INTO review_whitelist (book_id, term, kind, note, created_at)
+        VALUES (#{bookId}, #{term}, #{kind}, #{note}, CURRENT_TIMESTAMP)
+    </insert>
+
+    <delete id="deleteById">
+        DELETE FROM review_whitelist WHERE id = #{id}
+    </delete>
+</mapper>

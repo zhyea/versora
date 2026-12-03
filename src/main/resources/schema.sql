@@ -129,3 +129,31 @@ CREATE TABLE IF NOT EXISTS book_glossary_alias (
 
 CREATE UNIQUE INDEX IF NOT EXISTS uk_glossary_alias_entry_text ON book_glossary_alias (entry_id, alias_text);
 CREATE INDEX IF NOT EXISTS idx_glossary_alias_text ON book_glossary_alias (alias_text);
+
+-- 合法用词白名单：方言 / 古语 / 专名 / 固定搭配。
+-- 用途是「否决」而不是「提示」：模型给出的修改只要动到这些词，落库前直接丢弃。
+-- book_id 为 NULL 表示全书通用（跨书生效），用于方言这类与本作品无关的词。
+CREATE TABLE IF NOT EXISTS review_whitelist (
+    id         BIGINT AUTO_INCREMENT PRIMARY KEY,
+    book_id    BIGINT,
+    term       VARCHAR(60)  NOT NULL,
+    kind       VARCHAR(16)  NOT NULL DEFAULT 'DIALECT',
+    note       VARCHAR(500),
+    created_at TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_whitelist_book FOREIGN KEY (book_id) REFERENCES book (id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_whitelist_book ON review_whitelist (book_id);
+CREATE INDEX IF NOT EXISTS idx_whitelist_term ON review_whitelist (term);
+
+-- 专名体检的「已忽略」记录：模型反复抽出的官职、庙号之类的噪声，忽略一次就不再出现。
+-- 和词典分开：忽略只是「别提示我」，不代表该词有错或必须统一写法。
+CREATE TABLE IF NOT EXISTS proper_noun_ignore (
+    id         BIGINT AUTO_INCREMENT PRIMARY KEY,
+    book_id    BIGINT      NOT NULL,
+    term       VARCHAR(60) NOT NULL,
+    created_at TIMESTAMP   NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_proper_noun_ignore_book FOREIGN KEY (book_id) REFERENCES book (id) ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uk_proper_noun_ignore ON proper_noun_ignore (book_id, term);

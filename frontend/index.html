@@ -203,6 +203,12 @@
                           class="rounded-md border border-stone-200 px-2.5 py-1.5 text-[11px] text-stone-600 transition hover:bg-stone-50">
                     撤销上次采纳
                   </button>
+                  <button type="button" @click="openProperNouns()"
+                          :disabled="proofreading || streaming || properNounLoading"
+                          title="让模型挑出人名、地名等专名，你确认写法后收入词典"
+                          class="rounded-md border border-stone-200 px-2.5 py-1.5 text-[11px] text-stone-600 transition hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-40">
+                    专名
+                  </button>
                   <button type="button" @click="checkGlossary()"
                           :disabled="proofreading || streaming"
                           title="按本书词典扫描人名、地名的错写，不调用模型"
@@ -867,6 +873,92 @@
     </div>
   </aside>
 
+  <!-- 专名体检抽屉 -->
+  <div x-show="properNounOpen" x-cloak x-transition.opacity
+       class="fixed inset-0 z-40 bg-stone-900/25" @click="closeProperNouns()"></div>
+  <aside x-show="properNounOpen" x-cloak
+         x-transition:enter="transition ease-out duration-200"
+         x-transition:enter-start="translate-x-full"
+         x-transition:enter-end="translate-x-0"
+         x-transition:leave="transition ease-in duration-150"
+         x-transition:leave-start="translate-x-0"
+         x-transition:leave-end="translate-x-full"
+         class="fixed inset-y-0 right-0 z-50 flex w-[480px] max-w-full flex-col border-l border-stone-200 bg-white shadow-2xl">
+    <div class="flex shrink-0 items-start justify-between border-b border-stone-100 px-5 py-4">
+      <div class="min-w-0">
+        <h2 class="text-sm font-semibold text-stone-900">专名体检</h2>
+        <p class="mt-0.5 text-[11px] text-stone-400">
+          模型按形态挑出人名、地名；写法对不对由你判断
+        </p>
+      </div>
+      <button type="button" @click="closeProperNouns()"
+              class="flex h-7 w-7 shrink-0 items-center justify-center rounded text-stone-400 transition hover:bg-stone-100 hover:text-stone-900">×</button>
+    </div>
+
+    <div class="min-h-0 flex-1 space-y-2 overflow-y-auto px-5 py-4">
+      <p x-show="properNounLoading" x-cloak class="flex items-center gap-2 py-6 text-[11px] text-stone-500">
+        <span class="h-3.5 w-3.5 animate-spin rounded-full border-2 border-stone-200 border-t-stone-700"></span>
+        正在通读本章，挑专名…
+      </p>
+
+      <div x-show="properNounError" x-cloak x-text="properNounError"
+           class="rounded-md bg-red-50 px-3 py-2 text-[11px] leading-5 text-red-700"></div>
+
+      <template x-for="(item, index) in properNounItems" :key="index">
+        <div class="rounded-md border border-stone-200 bg-white px-3 py-2.5">
+          <div class="flex items-start justify-between gap-2">
+            <p class="min-w-0 truncate text-[11px] leading-5 text-stone-400" x-text="item.context"></p>
+            <span class="shrink-0 text-[10px] tabular-nums text-stone-400"
+                  x-text="'本章 ' + item.count + ' 次'"></span>
+          </div>
+          <div class="mt-2 flex items-center gap-1.5">
+            <input x-model="item.term" spellcheck="false" placeholder="正文写法"
+                   title="模型可能把虚词粘连进来（如「尤丁安」），可在这里改掉"
+                   class="w-[38%] shrink-0 rounded border border-stone-300 px-2 py-1 text-[12px] text-stone-800 focus:border-stone-900 focus:outline-none" />
+            <span class="shrink-0 text-[11px] text-stone-300">→</span>
+            <input x-model="item.correct" spellcheck="false" :placeholder="item.term + ' 就对（留空）'"
+                   class="min-w-0 flex-1 rounded border border-stone-300 px-2 py-1 text-[12px] text-stone-800 placeholder:text-stone-300 focus:border-stone-900 focus:outline-none" />
+          </div>
+          <div class="mt-2 flex items-center justify-between gap-1.5">
+            <select x-model="item.kind"
+                    class="shrink-0 rounded border border-stone-300 px-1.5 py-1 text-[11px] text-stone-600 focus:border-stone-900 focus:outline-none">
+              <option value="PERSON">人物</option>
+              <option value="PLACE">地名</option>
+              <option value="TERM">术语</option>
+              <option value="OTHER">其他</option>
+            </select>
+            <div class="flex items-center gap-1.5">
+              <button type="button" @click="ignoreProperNoun(item)"
+                      class="rounded border border-stone-200 px-2 py-0.5 text-[10px] text-stone-500 transition hover:bg-stone-50">
+                忽略
+              </button>
+              <button type="button" @click="registerProperNoun(item)" :disabled="item.saving"
+                      class="rounded bg-stone-900 px-2 py-0.5 text-[10px] font-medium text-white transition hover:bg-stone-700 disabled:opacity-40"
+                      x-text="item.saving ? '登记中…' : '收入词典'"></button>
+            </div>
+          </div>
+        </div>
+      </template>
+
+      <div x-show="!properNounLoading && !properNounError && !properNounItems.length" x-cloak
+           class="rounded-lg border border-dashed border-stone-300 px-4 py-8 text-center">
+        <p class="text-[12px] text-stone-500">没有发现新的专名</p>
+        <p class="mt-1 text-[11px] leading-5 text-stone-400">
+          词典已收录的词不会再出现。收错的可以点「忽略」，之后不再提示。
+        </p>
+      </div>
+    </div>
+
+    <div class="flex shrink-0 items-center justify-between border-t border-stone-100 px-5 py-3">
+      <span class="text-[11px] text-stone-400"
+            x-text="properNounItems.length ? properNounItems.length + ' 个待确认' : '只作用于本书'"></span>
+      <button type="button" @click="closeProperNouns()"
+              class="rounded-md border border-stone-200 px-3 py-1.5 text-xs text-stone-600 transition hover:bg-stone-50">
+        关闭
+      </button>
+    </div>
+  </aside>
+
   <!-- 校对意见浮层 -->
   <template x-if="tip.issue">
     <div data-issue-tip="1"
@@ -879,6 +971,8 @@
                 :class="severityChipClass(tip.issue.severity)"
                 x-text="severityLabel(tip.issue.severity)"></span>
           <span class="text-[11px]" :class="categoryClass(tip.issue.category)" x-text="categoryLabel(tip.issue.category)"></span>
+          <span x-show="tip.issue.singleCharEdit" x-cloak
+                class="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-700">单字修改</span>
         </div>
         <button type="button" @click="closeTip()"
                 class="-mr-1 -mt-1 flex h-5 w-5 items-center justify-center rounded text-stone-400 transition hover:bg-stone-100 hover:text-stone-700">×</button>
@@ -892,7 +986,25 @@
            x-text="tip.issue.suggestion"></p>
         <p x-show="tip.issue.reason" class="pt-1 text-stone-500" x-text="tip.issue.reason"></p>
       </div>
-      <div class="mt-2.5 flex items-center justify-end gap-2">
+      <div class="mt-2.5" x-show="confirmApplyId === tip.issue.id" x-cloak>
+        <p class="text-[11px] text-stone-600">
+          这条意见只改一个字：<span class="font-medium text-red-600" x-text="tip.issue.changeFrom"></span>
+          <span class="px-0.5 text-stone-400">→</span>
+          <span class="font-medium text-emerald-700" x-text="tip.issue.changeTo"></span>
+        </p>
+        <p class="mt-1 text-[11px] text-stone-400">一字之差读起来仍然通顺，确认后再改。采纳可撤销。</p>
+        <div class="mt-2 flex items-center justify-end gap-2">
+          <button type="button" @click.stop="cancelApplyConfirm()"
+                  class="rounded-md bg-stone-900 px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-stone-700">
+            取消
+          </button>
+          <button type="button" @click.stop="applyIssue(tip.issue)"
+                  :disabled="applyingIssueId === tip.issue.id"
+                  class="rounded-md border border-red-300 px-2.5 py-1 text-[11px] font-medium text-red-700 transition hover:bg-red-50 disabled:opacity-50"
+                  x-text="applyingIssueId === tip.issue.id ? '采纳中…' : '确认修改'"></button>
+        </div>
+      </div>
+      <div class="mt-2.5 flex items-center justify-end gap-2" x-show="confirmApplyId !== tip.issue.id">
         <button type="button" @click.stop="ignoreIssue(tip.issue)"
                 class="rounded-md border border-stone-200 px-2.5 py-1 text-[11px] text-stone-600 transition hover:bg-stone-50">
           忽略
