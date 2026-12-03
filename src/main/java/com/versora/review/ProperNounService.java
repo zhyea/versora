@@ -73,10 +73,13 @@ public class ProperNounService {
         String raw = ask(book, chapter, payload);
 
         List<ProperNounDto> candidates = new ArrayList<>();
-        for (String term : ProperNounFilter.clean(splitLines(raw), payload, knownTerms(book.getId()))) {
-            candidates.add(new ProperNounDto(term,
-                    ProperNounFilter.count(content, term),
-                    ProperNounFilter.snippet(content, term, SNIPPET_RADIUS)));
+        for (ProperNounFilter.Candidate candidate
+                : ProperNounFilter.cleanCandidates(splitLines(raw), payload, knownTerms(book.getId()))) {
+            candidates.add(new ProperNounDto(candidate.term(),
+                    candidate.kind().name(),
+                    candidate.kind().label(),
+                    ProperNounFilter.count(content, candidate.term()),
+                    ProperNounFilter.snippet(content, candidate.term(), SNIPPET_RADIUS)));
         }
         log.info("专名体检：章节 {} 抽出 {} 个候选", chapterId, candidates.size());
         return candidates;

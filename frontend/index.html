@@ -205,9 +205,9 @@
                   </button>
                   <button type="button" @click="openProperNouns()"
                           :disabled="proofreading || streaming || properNounLoading"
-                          title="让模型挑出人名、地名等专名，你确认写法后收入词典"
+                          title="让模型整理本章的人名、地名、术语，你确认写法后收入词典"
                           class="rounded-md border border-stone-200 px-2.5 py-1.5 text-[11px] text-stone-600 transition hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-40">
-                    专名
+                    整理词典
                   </button>
                   <button type="button" @click="checkGlossary()"
                           :disabled="proofreading || streaming"
@@ -886,9 +886,9 @@
          class="fixed inset-y-0 right-0 z-50 flex w-[480px] max-w-full flex-col border-l border-stone-200 bg-white shadow-2xl">
     <div class="flex shrink-0 items-start justify-between border-b border-stone-100 px-5 py-4">
       <div class="min-w-0">
-        <h2 class="text-sm font-semibold text-stone-900">专名体检</h2>
+        <h2 class="text-sm font-semibold text-stone-900">词典整理</h2>
         <p class="mt-0.5 text-[11px] text-stone-400">
-          模型按形态挑出人名、地名；写法对不对由你判断
+          模型挑出本章的人名、地名、术语；写法对不对由你判断
         </p>
       </div>
       <button type="button" @click="closeProperNouns()"
@@ -928,11 +928,11 @@
               <option value="OTHER">其他</option>
             </select>
             <div class="flex items-center gap-1.5">
-              <button type="button" @click="ignoreProperNoun(item)"
-                      class="rounded border border-stone-200 px-2 py-0.5 text-[10px] text-stone-500 transition hover:bg-stone-50">
+              <button type="button" @click="ignoreProperNoun(item)" :disabled="properNounBulkSaving"
+                      class="rounded border border-stone-200 px-2 py-0.5 text-[10px] text-stone-500 transition hover:bg-stone-50 disabled:opacity-40">
                 忽略
               </button>
-              <button type="button" @click="registerProperNoun(item)" :disabled="item.saving"
+              <button type="button" @click="registerProperNoun(item)" :disabled="item.saving || properNounBulkSaving"
                       class="rounded bg-stone-900 px-2 py-0.5 text-[10px] font-medium text-white transition hover:bg-stone-700 disabled:opacity-40"
                       x-text="item.saving ? '登记中…' : '收入词典'"></button>
             </div>
@@ -942,20 +942,27 @@
 
       <div x-show="!properNounLoading && !properNounError && !properNounItems.length" x-cloak
            class="rounded-lg border border-dashed border-stone-300 px-4 py-8 text-center">
-        <p class="text-[12px] text-stone-500">没有发现新的专名</p>
+        <p class="text-[12px] text-stone-500">没有新的专名</p>
         <p class="mt-1 text-[11px] leading-5 text-stone-400">
           词典已收录的词不会再出现。收错的可以点「忽略」，之后不再提示。
         </p>
       </div>
     </div>
 
-    <div class="flex shrink-0 items-center justify-between border-t border-stone-100 px-5 py-3">
-      <span class="text-[11px] text-stone-400"
+    <div class="flex shrink-0 items-center justify-between gap-2 border-t border-stone-100 px-5 py-3">
+      <span class="min-w-0 truncate text-[11px] text-stone-400"
             x-text="properNounItems.length ? properNounItems.length + ' 个待确认' : '只作用于本书'"></span>
-      <button type="button" @click="closeProperNouns()"
-              class="rounded-md border border-stone-200 px-3 py-1.5 text-xs text-stone-600 transition hover:bg-stone-50">
-        关闭
-      </button>
+      <div class="flex shrink-0 items-center gap-1.5">
+        <button type="button" @click="registerAllProperNouns()"
+                :disabled="properNounBulkSaving || properNounLoading || !properNounItems.length"
+                title="留空的按「原文就对」收录，填了正确写法的登记为错写"
+                class="rounded-md bg-stone-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-stone-700 disabled:cursor-not-allowed disabled:opacity-40"
+                x-text="properNounBulkSaving ? '收入中…' : '全部收入'"></button>
+        <button type="button" @click="closeProperNouns()" :disabled="properNounBulkSaving"
+                class="rounded-md border border-stone-200 px-3 py-1.5 text-xs text-stone-600 transition hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-40">
+          关闭
+        </button>
+      </div>
     </div>
   </aside>
 

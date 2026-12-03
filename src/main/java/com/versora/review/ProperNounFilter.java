@@ -1,17 +1,21 @@
 package com.versora.review;
 
+import com.versora.glossary.GlossaryKind;
+
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
  * 专名候选的清洗与过滤。纯函数，不碰模型也不碰数据库，方便单测。
  * <p>
- * 模型只负责「按形态认出这像个人名/地名」，不负责判断写法对错（它不知道「八思巴」的正确写法）。
- * 所以这里只做四件事：去掉编号与书名号、剪掉粘连的虚词、要求候选确实出现在正文里、排除已知词。
- * 正确写法一律由人给，机器不猜。
+ * 模型只负责「按形态认出这像个人名/地名」并给个类型，不负责判断写法对错（它不知道「八思巴」的正确写法）。
+ * 所以这里只做五件事：拆出「专名|类型」、去掉编号与书名号、剪掉粘连的虚词、
+ * 要求候选确实出现在正文里、排除已知词。正确写法一律由人确认，机器不猜。
  */
 public final class ProperNounFilter {
 
@@ -24,12 +28,17 @@ public final class ProperNounFilter {
     private ProperNounFilter() {
     }
 
+    /** 一条候选：正文里的实际写法 + 模型给的类型。 */
+    public record Candidate(String term, GlossaryKind kind) {
+    }
+
     /**
-     * @param rawLines 模型逐行输出
+     * @param rawLines 模型逐行输出，格式「专名|类型」；没有类型时按 OTHER 处理
      * @param content  本章正文，用于校验候选确实出现过
      * @param known    已收录的词（词典标准名/别名、白名单、已忽略），精确匹配即排除
      */
-    public static List<String> clean(List<String> rawLines, String content, Collection<String> known) {
+    public static List<Candidate> cleanCandidates(List<String> rawLines, String content,
+                                                  Collection<String> known) {
         if (rawLines == null || rawLines.isEmpty()) {
             return List.of();
         }
@@ -43,9 +52,9 @@ public final class ProperNounFilter {
             }
         }
 
-        Set<String> result = new LinkedHashSet<>();
+        Map<String, GlossaryKind> result = new LinkedHashMap<>();
         for (String line : rawLines) {
-            String term = normalize(line);
+            String term = normalize(termPart(line));
             if (term == null) {
                 continue;
             }
@@ -64,9 +73,63 @@ public final class ProperNounFilter {
             if (excluded.contains(term)) {
                 continue;
             }
-            result.add(term);
+            GlossaryKind kind = parseKind(line);
+            GlossaryKind previous = result.get(term);
+            // 同一专名出现两次时，用更具体的类型覆盖 OTHER
+            if (previous == null || (previous == GlossaryKind.OTHER && kind != GlossaryKind.OTHER)) {
+                result.put(term, kind);
+            }
         }
-        return new ArrayList<>(result);
+        List<Candidate> candidates = new ArrayList<>(result.size());
+        for (Map.Entry<String, GlossaryKind> entry : result.entrySet()) {
+            candidates.add(new Candidate(entry.getKey(), entry.getValue()));
+        }
+        return candidates;
+    }
+
+    /** 只要词、不要类型的旧入口。 */
+    public static List<String> clean(List<String> rawLines, String content, Collection<String> known) {
+        return cleanCandidates(rawLines, content, known).stream()
+                .map(Candidate::term)
+                .toList();
+    }
+
+    private static String termPart(String line) {
+        if (line == null) {
+            return null;
+        }
+        String[] parts = line.split("[|｜]", 2);
+        return parts.length == 0 ? null : parts[0];
+    }
+
+    static GlossaryKind parseKind(String line) {
+        if (line == null) {
+            return GlossaryKind.OTHER;
+        }
+        String[] parts = line.split("[|｜]", 2);
+        if (parts.length < 2) {
+            return GlossaryKind.OTHER;
+        }
+        String token = parts[1]
+                .replaceAll("[（）()\\[\\]【】]", " ")
+                .strip();
+        int space = token.indexOf(' ');
+        if (space > 0) {
+            token = token.substring(0, space);
+        }
+        if (token.isEmpty()) {
+            return GlossaryKind.OTHER;
+        }
+        GlossaryKind direct = GlossaryKind.fromCode(token);
+        if (direct != GlossaryKind.OTHER) {
+            return direct;
+        }
+        for (GlossaryKind kind : GlossaryKind.values()) {
+            if (token.contains(kind.name()) || token.contains(kind.label())) {
+                return kind;
+            }
+        }
+        return GlossaryKind.OTHER;
     }
 
     /**

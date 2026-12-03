@@ -1,5 +1,6 @@
 package com.versora.review;
 
+import com.versora.glossary.GlossaryKind;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -73,6 +74,41 @@ class ProperNounFilterTest {
                 List.of("发思巴", "拉萨", "发思巴"), CONTENT, List.of());
 
         assertThat(cleaned).containsExactly("发思巴", "拉萨");
+    }
+
+    @Test
+    void readsKindFromPipeDelimitedLines() {
+        List<ProperNounFilter.Candidate> candidates = ProperNounFilter.cleanCandidates(
+                List.of("发思巴|PERSON", "拉萨｜PLACE", "1. 临江镇志|TERM", "霸桥"), CONTENT, List.of());
+
+        assertThat(candidates).extracting(ProperNounFilter.Candidate::term)
+                .containsExactly("发思巴", "拉萨", "临江镇志", "霸桥");
+        // 没写类型的那行归「其他」，不猜
+        assertThat(candidates).extracting(ProperNounFilter.Candidate::kind)
+                .containsExactly(GlossaryKind.PERSON, GlossaryKind.PLACE, GlossaryKind.TERM, GlossaryKind.OTHER);
+    }
+
+    @Test
+    void acceptsChineseKindLabels() {
+        List<ProperNounFilter.Candidate> candidates = ProperNounFilter.cleanCandidates(
+                List.of("发思巴|（人物）", "拉萨|地名", "临江镇志|【术语】"), CONTENT, List.of());
+
+        assertThat(candidates).extracting(ProperNounFilter.Candidate::kind)
+                .containsExactly(GlossaryKind.PERSON, GlossaryKind.PLACE, GlossaryKind.TERM);
+    }
+
+    @Test
+    void prefersSpecificKindOverOtherForRepeatedTerm() {
+        List<ProperNounFilter.Candidate> otherFirst = ProperNounFilter.cleanCandidates(
+                List.of("发思巴|OTHER", "发思巴|PERSON"), CONTENT, List.of());
+        assertThat(otherFirst).containsExactly(
+                new ProperNounFilter.Candidate("发思巴", GlossaryKind.PERSON));
+
+        // 反过来不能让 OTHER 把已识别的类型冲掉
+        List<ProperNounFilter.Candidate> otherLast = ProperNounFilter.cleanCandidates(
+                List.of("发思巴|PERSON", "发思巴|OTHER"), CONTENT, List.of());
+        assertThat(otherLast).containsExactly(
+                new ProperNounFilter.Candidate("发思巴", GlossaryKind.PERSON));
     }
 
     @Test

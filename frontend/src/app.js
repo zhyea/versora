@@ -149,7 +149,8 @@ export function versoraApp() {
     glossaryCounts: {},
     glossaryLoading: false,
     glossarySaving: false,
-    glossaryError: '',    glossaryFilter: '',
+    glossaryError: '',
+    glossaryFilter: '',
     glossaryFormOpen: false,
     glossaryEditingId: null,
     glossaryForm: { kind: 'PERSON', canonical: '', note: '', aliases: [] },
@@ -160,6 +161,7 @@ export function versoraApp() {
     properNounLoading: false,
     properNounError: '',
     properNounItems: [],
+    properNounBulkSaving: false,
     proofreading: false,
     proofreadThinking: '',
     proofreadShowThinking: true,
@@ -1024,7 +1026,8 @@ export function versoraApp() {
           count: item.count,
           context: item.context,
           correct: '',
-          kind: 'OTHER',
+          // 类型由模型给出，人可以在抽屉里改；模型没给或不认识就归「其他」
+          kind: item.kind || 'OTHER',
           saving: false
         }))
       } catch (error) {
@@ -1035,6 +1038,10 @@ export function versoraApp() {
     },
 
     closeProperNouns() {
+      // 批量写入期间不许关：抽屉一关，用户就看不到哪些条目失败了
+      if (this.properNounBulkSaving) {
+        return
+      }
       this.properNounOpen = false
       this.properNounError = ''
     },
@@ -1066,6 +1073,49 @@ export function versoraApp() {
       }
     },
 
+    /**
+     * 全部收入：一次把剩下没确认的候选都写进词典。
+     * 逐条串行而非并发——标准名有唯一约束，并发撞库时的报错顺序不好解释；
+     * 单条失败只停在它自己身上，其余继续，最后统一汇报失败明细。
+     */
+    async registerAllProperNouns() {
+      if (!this.activeBook || this.properNounBulkSaving || this.properNounLoading) {
+        return
+      }
+      const pending = this.properNounItems.filter((item) => !item.saving)
+      if (!pending.length) {
+        return
+      }
+      this.properNounBulkSaving = true
+      let done = 0
+      const failed = []
+      for (const item of pending) {
+        const correct = (item.correct || '').trim()
+        const canonical = correct || item.term
+        const aliases = correct && correct !== item.term
+          ? [{ alias: item.term, handling: 'VARIANT' }]
+          : []
+        item.saving = true
+        try {
+          await api.createGlossary(this.activeBook.id, {
+            kind: item.kind,
+            canonical,
+            note: '专名体检登记',
+            aliases
+          })
+          done += 1
+          this.properNounItems = this.properNounItems.filter((entry) => entry !== item)
+        } catch (error) {
+          failed.push(`${item.term}：${error.message}`)
+          item.saving = false
+        }
+      }
+      this.properNounBulkSaving = false
+      this.notify(failed.length
+        ? `收入 ${done} 条，${failed.length} 条失败（${failed[0]}）`
+        : `已收入词典 ${done} 条`)
+    },
+
     async ignoreProperNoun(item) {
       if (!item || !this.activeBook) {
         return
@@ -1078,7 +1128,8 @@ export function versoraApp() {
       }
     },
 
-    severityClass(issue) {      const severity = typeof issue === 'string' ? issue : issue?.severity
+    severityClass(issue) {
+      const severity = typeof issue === 'string' ? issue : issue?.severity
       const category = typeof issue === 'string' ? '' : issue?.category
       if (category === 'TERM') {
         return 'bg-indigo-100/80 decoration-indigo-400'
