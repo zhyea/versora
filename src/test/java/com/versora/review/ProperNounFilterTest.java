@@ -112,6 +112,48 @@ class ProperNounFilterTest {
     }
 
     @Test
+    void excludesKnownWordsEvenWhenRegisteredWithPunctuation() {
+        // 词典里存的是《临江镇志》，候选是干净的临江镇志，归一化后必须对得上
+        List<ProperNounFilter.Candidate> items = ProperNounFilter.cleanCandidates(
+                List.of("临江镇志|OTHER"), CONTENT, List.of("《临江镇志》"));
+
+        assertThat(items).isEmpty();
+    }
+
+    @Test
+    void readsKindFromTrailingBracketsWithoutPipe() {
+        // 模型偶尔不写竖线，改用行尾括号
+        ProperNounFilter.Scan scan = ProperNounFilter.scan(
+                List.of("发思巴（人物）"), CONTENT, List.of());
+
+        assertThat(scan.items()).containsExactly(
+                new ProperNounFilter.Candidate("发思巴", GlossaryKind.PERSON));
+    }
+
+    @Test
+    void skipsTermsThatOnlyDifferFromKnownByShortAffix() {
+        String content = "八思巴大师入朝，帝赐玉印。";
+
+        ProperNounFilter.Scan scan = ProperNounFilter.scan(
+                List.of("八思巴大师|PERSON"), content, List.of("八思巴"));
+
+        assertThat(scan.items()).isEmpty();
+        assertThat(scan.skipped()).containsExactly(
+                new ProperNounFilter.Skipped("八思巴大师", GlossaryKind.PERSON, "八思巴"));
+    }
+
+    @Test
+    void keepsTermsThatMerelyContainKnownWordInTheMiddle() {
+        // 「江镇」只是中间一段，不是首尾缀，不能当成重复吞掉
+        ProperNounFilter.Scan scan = ProperNounFilter.scan(
+                List.of("临江镇志|OTHER"), CONTENT, List.of("江镇"));
+
+        assertThat(scan.items()).extracting(ProperNounFilter.Candidate::term)
+                .containsExactly("临江镇志");
+        assertThat(scan.skipped()).isEmpty();
+    }
+
+    @Test
     void countsOccurrencesAndBuildsSnippet() {
         String content = "发思巴入朝。其后发思巴受封。";
 

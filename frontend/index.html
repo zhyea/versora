@@ -177,9 +177,34 @@
               <textarea x-model="activeChapter.content"
                         @input.debounce.1200ms="saveChapter()"
                         @keydown.ctrl.s.prevent="saveChapter()"
+                        @mouseup="captureGlossarySelection($event)"
+                        @keyup="captureGlossarySelection($event)"
+                        @blur="hideGlossarySelection()"
                         spellcheck="false"
                         placeholder="从这里开始写作，或让右侧的 AI 帮忙。"
                         class="h-full w-full resize-none border-0 bg-transparent p-0 font-serif text-[16px] leading-8 text-stone-800 placeholder:text-stone-300 focus:outline-none"></textarea>
+            </div>
+          </div>
+
+          <!-- 选中文字后的浮层：把选中的字直接送进词典 -->
+          <div x-show="glossarySelection.open" x-cloak data-glossary-selection="1"
+               class="fixed z-[70] rounded-lg border border-stone-200 bg-white p-2.5 shadow-xl"
+               :style="glossarySelectionStyle"
+               @mousedown.prevent>
+            <p class="truncate text-[11px] text-stone-500" x-text="glossarySelection.text"></p>
+            <p x-show="glossarySelectionHit" x-cloak class="mt-0.5 truncate text-[10px] text-stone-400"
+               x-text="glossarySelectionHit ? '已在词典：' + glossarySelectionHit.entry.canonical : ''"></p>
+            <p x-show="glossarySelection.tooLong" x-cloak class="mt-0.5 text-[10px] text-red-600">
+              最多 120 字，选短一点
+            </p>
+            <div class="mt-2 flex items-center justify-end gap-1.5">
+              <button type="button" @click="hideGlossarySelection()"
+                      class="rounded border border-stone-200 px-2 py-0.5 text-[10px] text-stone-500 transition hover:bg-stone-50">
+                取消
+              </button>
+              <button type="button" @click="incomeSelection()" :disabled="glossarySelection.tooLong"
+                      class="rounded bg-stone-900 px-2 py-0.5 text-[10px] font-medium text-white transition hover:bg-stone-700 disabled:opacity-40"
+                      x-text="glossarySelectionHit ? '编辑词条' : '收入词条'"></button>
             </div>
           </div>
 
@@ -208,12 +233,6 @@
                           title="让模型整理本章的人名、地名、术语，你确认写法后收入词典"
                           class="rounded-md border border-stone-200 px-2.5 py-1.5 text-[11px] text-stone-600 transition hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-40">
                     整理词典
-                  </button>
-                  <button type="button" @click="checkGlossary()"
-                          :disabled="proofreading || streaming"
-                          title="按本书词典扫描人名、地名的错写，不调用模型"
-                          class="rounded-md border border-stone-200 px-2.5 py-1.5 text-[11px] text-stone-600 transition hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-40">
-                    词典检查
                   </button>
                   <button type="button" @click="proofreading ? stopProofread() : proofreadChapter()"
                           :disabled="streaming"
@@ -739,60 +758,105 @@
       </p>
     </div>
 
-    <div class="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
+    <div x-ref="glossaryScroller" class="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
       <!-- 新增 / 编辑 -->
-      <div x-show="glossaryFormOpen" x-cloak class="rounded-lg border border-stone-200 bg-stone-50/70 p-3">
+      <div x-show="glossaryFormOpen" x-cloak x-ref="glossaryFormCard"
+           class="rounded-lg border border-stone-200 bg-stone-50/70 p-3">
         <div class="flex items-center justify-between">
           <p class="text-[12px] font-medium text-stone-700"
-             x-text="glossaryEditingId ? '编辑词条' : '新增词条'"></p>
+             x-text="glossaryEditingId
+               ? '编辑：' + glossaryForm.canonical
+               : (glossaryFormTarget === 'NEW'
+                   ? '新增词条'
+                   : '挂到：' + (glossaryTargetEntry ? glossaryTargetEntry.canonical : ''))"></p>
           <button type="button" @click="cancelGlossaryForm()"
                   class="text-[11px] text-stone-400 transition hover:text-stone-700">取消</button>
         </div>
 
-        <div class="mt-3 grid grid-cols-3 gap-2">
-          <label class="col-span-1 block">
-            <span class="mb-1 block text-[11px] font-medium text-stone-500">类型</span>
-            <select x-model="glossaryForm.kind"
-                    class="w-full rounded-md border border-stone-300 bg-white px-2 py-1.5 text-[12px] text-stone-800 focus:border-stone-900 focus:outline-none">
-              <template x-for="kind in glossaryKinds" :key="kind.code">
-                <option :value="kind.code" x-text="kind.label"></option>
-              </template>
-            </select>
-          </label>
-          <label class="col-span-2 block">
-            <span class="mb-1 block text-[11px] font-medium text-stone-500">标准名</span>
-            <input x-ref="glossaryCanonical" x-model="glossaryForm.canonical" spellcheck="false"
-                   placeholder="如 李明轩 / 临江镇"
+        <!-- 归属：新建词条，或把选中的字挂到已有词条当别名 -->
+        <label x-show="glossaryEditingId === null" class="mt-2 block">
+          <span class="mb-1 block text-[11px] font-medium text-stone-500">归属</span>
+          <select x-model="glossaryFormTarget" @change="onGlossaryTargetChange()"
+                  class="w-full rounded-md border border-stone-300 bg-white px-2 py-1.5 text-[12px] text-stone-800 focus:border-stone-900 focus:outline-none">
+            <template x-for="option in glossaryTargetOptions" :key="option.code">
+              <option :value="option.code" x-text="option.label"></option>
+            </template>
+          </select>
+        </label>
+
+        <!-- 新建：类型 + 标准名 + 别名 + 备注 -->
+        <div x-show="glossaryFormTarget === 'NEW'">
+          <div class="mt-3 grid grid-cols-3 gap-2">
+            <label class="col-span-1 block">
+              <span class="mb-1 block text-[11px] font-medium text-stone-500">类型</span>
+              <select x-model="glossaryForm.kind"
+                      class="w-full rounded-md border border-stone-300 bg-white px-2 py-1.5 text-[12px] text-stone-800 focus:border-stone-900 focus:outline-none">
+                <template x-for="kind in glossaryKinds" :key="kind.code">
+                  <option :value="kind.code" x-text="kind.label"></option>
+                </template>
+              </select>
+            </label>
+            <label class="col-span-2 block">
+              <span class="mb-1 block text-[11px] font-medium text-stone-500">标准名</span>
+              <input x-ref="glossaryCanonical" x-model="glossaryForm.canonical" spellcheck="false"
+                     placeholder="如 李明轩 / 临江镇"
+                     class="w-full rounded-md border border-stone-300 px-2 py-1.5 text-[12px] text-stone-800 placeholder:text-stone-300 focus:border-stone-900 focus:outline-none" />
+            </label>
+          </div>
+
+          <div class="mt-2">
+            <span class="mb-1 block text-[11px] font-medium text-stone-500">别名</span>
+            <template x-for="(row, index) in glossaryForm.aliases" :key="index">
+              <div class="mt-1.5 flex gap-1.5">
+                <input x-model="row.alias" spellcheck="false" placeholder="如 张山 / 三哥" data-glossary-alias-input="1"
+                       class="min-w-0 flex-1 rounded-md border border-stone-300 px-2 py-1.5 text-[12px] text-stone-800 placeholder:text-stone-300 focus:border-stone-900 focus:outline-none" />
+                <select x-model="row.handling"
+                        class="w-[7.5rem] shrink-0 rounded-md border border-stone-300 bg-white px-2 py-1.5 text-[11px] text-stone-700 focus:border-stone-900 focus:outline-none">
+                  <template x-for="handling in aliasHandlings" :key="handling.code">
+                    <option :value="handling.code" x-text="handling.label"></option>
+                  </template>
+                </select>
+                <button type="button" @click="removeGlossaryAlias(index)"
+                        class="flex h-[30px] w-7 shrink-0 items-center justify-center rounded text-stone-400 transition hover:bg-stone-100 hover:text-red-600"
+                        title="移除别名">×</button>
+              </div>
+            </template>
+            <button type="button" @click="addGlossaryAlias()"
+                    class="mt-1.5 text-[11px] text-stone-500 transition hover:text-stone-800">+ 添加别名</button>
+          </div>
+
+          <label class="mt-2 block">
+            <span class="mb-1 block text-[11px] font-medium text-stone-500">备注（可选）</span>
+            <input x-model="glossaryForm.note" spellcheck="false" placeholder="如 男主角，别写成李明"
                    class="w-full rounded-md border border-stone-300 px-2 py-1.5 text-[12px] text-stone-800 placeholder:text-stone-300 focus:border-stone-900 focus:outline-none" />
           </label>
         </div>
 
-        <div class="mt-2">
-          <span class="mb-1 block text-[11px] font-medium text-stone-500">别名</span>
-          <template x-for="(row, index) in glossaryForm.aliases" :key="index">
-            <div class="mt-1.5 flex gap-1.5">
-              <input x-model="row.alias" spellcheck="false" placeholder="如 张山 / 三哥"
-                     class="min-w-0 flex-1 rounded-md border border-stone-300 px-2 py-1.5 text-[12px] text-stone-800 placeholder:text-stone-300 focus:border-stone-900 focus:outline-none" />
-              <select x-model="row.handling"
-                      class="w-[7.5rem] shrink-0 rounded-md border border-stone-300 bg-white px-2 py-1.5 text-[11px] text-stone-700 focus:border-stone-900 focus:outline-none">
-                <template x-for="handling in aliasHandlings" :key="handling.code">
-                  <option :value="handling.code" x-text="handling.label"></option>
-                </template>
-              </select>
-              <button type="button" @click="removeGlossaryAlias(index)"
-                      class="flex h-[30px] w-7 shrink-0 items-center justify-center rounded text-stone-400 transition hover:bg-stone-100 hover:text-red-600"
-                      title="移除别名">×</button>
-            </div>
-          </template>
-          <button type="button" @click="addGlossaryAlias()"
-                  class="mt-1.5 text-[11px] text-stone-500 transition hover:text-stone-800">+ 添加别名</button>
+        <!-- 挂到已有词条：这段字作为它的别名 -->
+        <div x-show="glossaryFormTarget !== 'NEW'" x-cloak class="mt-3">
+          <label class="block">
+            <span class="mb-1 block text-[11px] font-medium text-stone-500">这段字</span>
+            <input x-ref="glossaryAliasText" x-model="glossaryForm.canonical" spellcheck="false"
+                   placeholder="如 张山 / 三哥"
+                   class="w-full rounded-md border border-stone-300 px-2 py-1.5 text-[12px] text-stone-800 placeholder:text-stone-300 focus:border-stone-900 focus:outline-none" />
+          </label>
+          <label class="mt-2 block">
+            <span class="mb-1 block text-[11px] font-medium text-stone-500">处理方式</span>
+            <select x-model="glossaryForm.handling"
+                    class="w-full rounded-md border border-stone-300 bg-white px-2 py-1.5 text-[12px] text-stone-800 focus:border-stone-900 focus:outline-none">
+              <template x-for="handling in aliasHandlings" :key="handling.code">
+                <option :value="handling.code" x-text="handling.label"></option>
+              </template>
+            </select>
+          </label>
+          <p class="mt-1.5 text-[11px] leading-5 text-stone-400">
+            「错写」命中就报错；「合法称呼」只告诉模型，不算错。
+          </p>
         </div>
 
-        <label class="mt-2 block">
-          <span class="mb-1 block text-[11px] font-medium text-stone-500">备注（可选）</span>
-          <input x-model="glossaryForm.note" spellcheck="false" placeholder="如 男主角，别写成李明"
-                 class="w-full rounded-md border border-stone-300 px-2 py-1.5 text-[12px] text-stone-800 placeholder:text-stone-300 focus:border-stone-900 focus:outline-none" />
-        </label>
+        <p x-show="glossaryEditingId" x-cloak class="mt-2 text-[11px] leading-5 text-stone-400">
+          保存后立即生效；已生成的词典意见不会自动撤回，要按新写法重算请重新校对本章。
+        </p>
 
         <div x-show="glossaryError" x-cloak x-text="glossaryError"
              class="mt-2 rounded-md bg-red-50 px-2.5 py-1.5 text-[11px] leading-5 text-red-700"></div>
@@ -829,20 +893,22 @@
                     <p x-show="entry.note" x-cloak class="mt-0.5 truncate text-[11px] text-stone-400"
                        x-text="entry.note"></p>
                   </div>
-                  <div class="flex shrink-0 gap-1 opacity-0 transition group-hover:opacity-100">
+                  <div class="flex shrink-0 gap-1">
                     <button type="button" @click="startGlossaryEdit(entry)"
-                            class="rounded px-1.5 py-0.5 text-[10px] text-stone-500 transition hover:bg-stone-100 hover:text-stone-800">编辑</button>
+                            class="rounded px-1.5 py-0.5 text-[10px] text-stone-500 transition hover:bg-stone-100 hover:text-stone-900">编辑</button>
                     <button type="button" @click="deleteGlossaryEntry(entry)"
                             class="rounded px-1.5 py-0.5 text-[10px] text-red-500 transition hover:bg-red-50">删除</button>
                   </div>
                 </div>
                 <div x-show="entry.aliases.length" x-cloak class="mt-1.5 flex flex-wrap gap-1">
-                  <template x-for="alias in entry.aliases" :key="alias.id">
-                    <span class="rounded px-1.5 py-0.5 text-[10px]"
-                          :class="alias.handling === 'VARIANT' ? 'bg-red-50 text-red-600' : 'bg-stone-100 text-stone-500'">
+                  <template x-for="(alias, aliasIndex) in entry.aliases" :key="alias.id">
+                    <button type="button" @click="startGlossaryEdit(entry, aliasIndex)"
+                            title="点一下编辑这个词条的别名"
+                            class="rounded px-1.5 py-0.5 text-[10px] transition hover:ring-1 hover:ring-stone-300"
+                            :class="alias.handling === 'VARIANT' ? 'bg-red-50 text-red-600' : 'bg-stone-100 text-stone-500'">
                       <span x-text="alias.alias"></span>
                       <span class="opacity-70" x-text="alias.handling === 'VARIANT' ? ' · 错写' : ' · 称呼'"></span>
-                    </span>
+                    </button>
                   </template>
                 </div>
               </div>
@@ -855,7 +921,7 @@
            class="rounded-lg border border-dashed border-stone-300 px-4 py-8 text-center">
         <p class="text-[12px] text-stone-500">词典还是空的</p>
         <p class="mt-1 text-[11px] leading-5 text-stone-400">
-          先把主要人物、地名加进来，再回审阅页点「词典检查」，错写会直接变成待处理意见。
+          先把主要人物、地名加进来，再回审阅页重新校对，错写会直接变成待处理意见。
         </p>
       </div>
 
@@ -940,6 +1006,12 @@
         </div>
       </template>
 
+      <p x-show="properNounSkipped.length" x-cloak
+         class="rounded-md bg-stone-50 px-3 py-2 text-[10px] leading-5 text-stone-400">
+        已跳过 <span x-text="properNounSkipped.length"></span> 条与词典近似的候选：
+        <span x-text="properNounSkipped.map((s) => s.term + ' ≈ ' + s.duplicateOf).join('、')"></span>
+      </p>
+
       <div x-show="!properNounLoading && !properNounError && !properNounItems.length" x-cloak
            class="rounded-lg border border-dashed border-stone-300 px-4 py-8 text-center">
         <p class="text-[12px] text-stone-500">没有新的专名</p>
@@ -988,9 +1060,12 @@
         <p class="text-[10px] uppercase tracking-widest text-stone-400">原文</p>
         <p class="rounded bg-stone-50 px-2 py-1 text-stone-500 line-through decoration-red-300 decoration-2"
            x-text="tip.issue.quote"></p>
-        <p class="pt-1 text-[10px] uppercase tracking-widest text-stone-400">建议</p>
-        <p class="rounded bg-emerald-50 px-2 py-1 text-emerald-800"
-           x-text="tip.issue.suggestion"></p>
+        <p class="pt-1 text-[10px] uppercase tracking-widest text-stone-400">
+          建议<span class="ml-1 tracking-normal text-stone-300">（可直接改，回车采纳）</span>
+        </p>
+        <input x-model="tip.draft" spellcheck="false"
+               @keydown.enter.prevent="applyIssue(tip.issue)"
+               class="w-full rounded bg-emerald-50 px-2 py-1 text-[12px] text-emerald-800 focus:outline-none focus:ring-1 focus:ring-emerald-400" />
         <p x-show="tip.issue.reason" class="pt-1 text-stone-500" x-text="tip.issue.reason"></p>
       </div>
       <div class="mt-2.5" x-show="confirmApplyId === tip.issue.id" x-cloak>

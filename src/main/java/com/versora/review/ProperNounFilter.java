@@ -32,27 +32,38 @@ public final class ProperNounFilter {
     public record Candidate(String term, GlossaryKind kind) {
     }
 
+    /** 因与词典里的词太像而没提出的候选：term 是模型给的写法，duplicateOf 是词典里已有的那个。 */
+    public record Skipped(String term, GlossaryKind kind, String duplicateOf) {
+    }
+
+    /** 一次整理的结果。 */
+    public record Scan(List<Candidate> items, List<Skipped> skipped) {
+    }
+
     /**
      * @param rawLines 模型逐行输出，格式「专名|类型」；没有类型时按 OTHER 处理
      * @param content  本章正文，用于校验候选确实出现过
-     * @param known    已收录的词（词典标准名/别名、白名单、已忽略），精确匹配即排除
+     * @param known    已收录的词（词典标准名/别名、白名单、已忽略）
      */
     public static List<Candidate> cleanCandidates(List<String> rawLines, String content,
                                                   Collection<String> known) {
+        return scan(rawLines, content, known).items();
+    }
+
+    /**
+     * 与词典比对后分流：完全一样的不提；只在首尾多出 ≤2 个字的近似词（八思巴 → 八思巴大师）
+     * 也不提，但记进 skipped 让调用方告诉用户「我跳过了什么」，不做无声丢弃。
+     */
+    public static Scan scan(List<String> rawLines, String content, Collection<String> known) {
         if (rawLines == null || rawLines.isEmpty()) {
-            return List.of();
+            return new Scan(List.of(), List.of());
         }
         String body = content == null ? "" : content;
-        Set<String> excluded = new LinkedHashSet<>();
-        if (known != null) {
-            for (String item : known) {
-                if (item != null && !item.isBlank()) {
-                    excluded.add(item.strip());
-                }
-            }
-        }
+        Set<String> excluded = normalizedKnown(known);
 
         Map<String, GlossaryKind> result = new LinkedHashMap<>();
+        Map<String, String> skipped = new LinkedHashMap<>();
+        Map<String, GlossaryKind> skippedKinds = new LinkedHashMap<>();
         for (String line : rawLines) {
             String term = normalize(termPart(line));
             if (term == null) {
@@ -74,6 +85,12 @@ public final class ProperNounFilter {
                 continue;
             }
             GlossaryKind kind = parseKind(line);
+            String near = nearDuplicate(term, excluded);
+            if (near != null) {
+                skipped.putIfAbsent(term, near);
+                skippedKinds.putIfAbsent(term, kind);
+                continue;
+            }
             GlossaryKind previous = result.get(term);
             // 同一专名出现两次时，用更具体的类型覆盖 OTHER
             if (previous == null || (previous == GlossaryKind.OTHER && kind != GlossaryKind.OTHER)) {
@@ -84,7 +101,12 @@ public final class ProperNounFilter {
         for (Map.Entry<String, GlossaryKind> entry : result.entrySet()) {
             candidates.add(new Candidate(entry.getKey(), entry.getValue()));
         }
-        return candidates;
+        List<Skipped> skippedList = new ArrayList<>(skipped.size());
+        for (Map.Entry<String, String> entry : skipped.entrySet()) {
+            skippedList.add(new Skipped(entry.getKey(),
+                    skippedKinds.getOrDefault(entry.getKey(), GlossaryKind.OTHER), entry.getValue()));
+        }
+        return new Scan(candidates, skippedList);
     }
 
     /** 只要词、不要类型的旧入口。 */
@@ -94,12 +116,74 @@ public final class ProperNounFilter {
                 .toList();
     }
 
+    /**
+     * 词典里的词也过一遍 normalize：登记时存了「灞桥。」「《临江镇志》」这种带标点的写法，
+     * 不归一化就永远匹配不上候选，去重会静默失效。原串一并保留，避免归一化剪掉不该剪的字。
+     */
+    private static Set<String> normalizedKnown(Collection<String> known) {
+        Set<String> excluded = new LinkedHashSet<>();
+        if (known == null) {
+            return excluded;
+        }
+        for (String item : known) {
+            if (item == null || item.isBlank()) {
+                continue;
+            }
+            excluded.add(item.strip());
+            String normalized = normalize(item);
+            if (normalized != null) {
+                excluded.add(normalized);
+            }
+        }
+        return excluded;
+    }
+
+    /**
+     * 近似重复：只在首尾多出 1~2 个字（八思巴 / 八思巴大师、长安 / 长安城）才算，
+     * 中间包含不算，避免「临江镇」把「临江镇志」之外的东西一并吞掉。
+     */
+    private static String nearDuplicate(String term, Set<String> known) {
+        if (known.isEmpty()) {
+            return null;
+        }
+        for (String item : known) {
+            if (item.length() < MIN_LEN || item.equals(term)) {
+                continue;
+            }
+            int diff = Math.abs(item.length() - term.length());
+            if (diff < 1 || diff > 2) {
+                continue;
+            }
+            if (term.startsWith(item) || term.endsWith(item)
+                    || item.startsWith(term) || item.endsWith(term)) {
+                return item;
+            }
+        }
+        return null;
+    }
+
     private static String termPart(String line) {
         if (line == null) {
             return null;
         }
         String[] parts = line.split("[|｜]", 2);
-        return parts.length == 0 ? null : parts[0];
+        String head = parts.length == 0 ? null : parts[0];
+        if (head == null) {
+            return null;
+        }
+        // 模型偶尔写「发思巴（人物）」而不用竖线：把行尾那段类型说明剥掉，否则去重对不上
+        String tail = head.strip();
+        int open = tail.lastIndexOf('（') >= 0 ? tail.lastIndexOf('（') : tail.lastIndexOf('(');
+        if (open > 0) {
+            String inner = tail.substring(open).replaceAll("^[（(]|[）)]$", "");
+            if (inner.contains("人物") || inner.contains("地名") || inner.contains("术语")
+                    || inner.contains("其他") || "PERSON".equalsIgnoreCase(inner)
+                    || "PLACE".equalsIgnoreCase(inner) || "TERM".equalsIgnoreCase(inner)
+                    || "OTHER".equalsIgnoreCase(inner)) {
+                return tail.substring(0, open);
+            }
+        }
+        return head;
     }
 
     static GlossaryKind parseKind(String line) {
@@ -107,10 +191,19 @@ public final class ProperNounFilter {
             return GlossaryKind.OTHER;
         }
         String[] parts = line.split("[|｜]", 2);
-        if (parts.length < 2) {
-            return GlossaryKind.OTHER;
+        String raw;
+        if (parts.length >= 2) {
+            raw = parts[1];
+        } else {
+            // 没有竖线，但行尾带类型：「发思巴（人物）」
+            String tail = line.strip();
+            int open = tail.lastIndexOf('（') >= 0 ? tail.lastIndexOf('（') : tail.lastIndexOf('(');
+            if (open <= 0) {
+                return GlossaryKind.OTHER;
+            }
+            raw = tail.substring(open);
         }
-        String token = parts[1]
+        String token = raw
                 .replaceAll("[（）()\\[\\]【】]", " ")
                 .strip();
         int space = token.indexOf(' ');

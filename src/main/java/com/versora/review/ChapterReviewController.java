@@ -1,6 +1,7 @@
 package com.versora.review;
 
 import com.versora.common.ApiResponse;
+import com.versora.review.dto.ApplyIssueDto;
 import com.versora.review.dto.ChapterApplyResultDto;
 import com.versora.review.dto.ChapterReviewDto;
 import com.versora.review.dto.IssueStatusDto;
@@ -46,8 +47,9 @@ public class ChapterReviewController {
     }
 
     @PostMapping("/chapter-issues/{issueId}/apply")
-    public ApiResponse<ChapterApplyResultDto> apply(@PathVariable Long issueId) {
-        return ApiResponse.ok(reviewService.apply(issueId));
+    public ApiResponse<ChapterApplyResultDto> apply(@PathVariable Long issueId,
+                                                    @RequestBody(required = false) ApplyIssueDto dto) {
+        return ApiResponse.ok(reviewService.apply(issueId, dto == null ? null : dto.suggestion()));
     }
 
     @PutMapping("/chapter-issues/{issueId}/status")

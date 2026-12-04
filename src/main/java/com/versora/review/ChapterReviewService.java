@@ -9,10 +9,8 @@ import com.versora.book.Chapter;
 import com.versora.book.ChapterService;
 import com.versora.book.dto.ChapterDto;
 import com.versora.common.BusinessException;
-import com.versora.glossary.AliasHandling;
 import com.versora.glossary.GlossaryEntry;
 import com.versora.glossary.GlossaryPromptBuilder;
-import com.versora.glossary.GlossaryScanner;
 import com.versora.glossary.GlossaryService;
 import com.versora.review.dto.ChapterApplyResultDto;
 import com.versora.review.dto.ChapterIssueDto;
@@ -54,6 +52,7 @@ public class ChapterReviewService {
     private final ChapterIssueMapper issueMapper;
     private final ChapterRevisionMapper revisionMapper;
     private final ChapterIssueMarker issueMarker;
+    private final GlossaryCheckService glossaryCheckService;
     private final AiEditingService aiEditingService;
     private final AiSettings settings;
     private final ReviewSettings reviewSettings;
@@ -65,6 +64,7 @@ public class ChapterReviewService {
                                 ChapterIssueMapper issueMapper,
                                 ChapterRevisionMapper revisionMapper,
                                 ChapterIssueMarker issueMarker,
+                                GlossaryCheckService glossaryCheckService,
                                 AiEditingService aiEditingService,
                                 AiSettings settings,
                                 ReviewSettings reviewSettings) {
@@ -75,6 +75,7 @@ public class ChapterReviewService {
         this.issueMapper = issueMapper;
         this.revisionMapper = revisionMapper;
         this.issueMarker = issueMarker;
+        this.glossaryCheckService = glossaryCheckService;
         this.aiEditingService = aiEditingService;
         this.settings = settings;
         this.reviewSettings = reviewSettings;
@@ -122,6 +123,18 @@ public class ChapterReviewService {
             closed.set(true);
             dispose.run();
         });
+
+        // 词典扫描不依赖模型，先跑一遍：模型调用失败或被停止时，这部分结果已经在库里了
+        int found = 0;
+        try {
+            found = glossaryCheckService.scan(chapterId, book.getId(), content);
+        } catch (Exception e) {
+            log.warn("词典扫描失败，本次只跑模型校对：{}", e.toString());
+        }
+        final int glossaryMarked = found;
+        if (glossaryMarked > 0) {
+            send(emitter, ReviewEvent.progress("词典已标记 " + glossaryMarked + " 处", 0, plan.size()));
+        }
 
         List<GlossaryEntry> glossary = glossaryService.list(book.getId());
         // 白名单只在系统提示里提示一次；落库前的硬否决在 persistSegments 里按书重新读一遍
@@ -196,10 +209,18 @@ public class ChapterReviewService {
                     }
                     try {
                         int count = persist(chapter, content, plan, collected);
-                        String note = truncatedTail
-                                ? "本章过长，仅校对前 " + plan.size() + " 块"
-                                : null;
-                        send(emitter, ReviewEvent.done(count, failedChunks.get(), note));
+                        StringBuilder note = new StringBuilder();
+                        if (truncatedTail) {
+                            note.append("本章过长，仅校对前 ").append(plan.size()).append(" 块");
+                        }
+                        if (glossaryMarked > 0) {
+                            if (note.length() > 0) {
+                                note.append(" · ");
+                            }
+                            note.append("词典另外标记 ").append(glossaryMarked).append(" 处");
+                        }
+                        send(emitter, ReviewEvent.done(count, failedChunks.get(),
+                                note.length() == 0 ? null : note.toString()));
                     } catch (Exception e) {
                         log.error("保存校对结果失败", e);
                         send(emitter, ReviewEvent.error("校对结果保存失败：" + friendlyMessage(e)));
@@ -338,43 +359,8 @@ public class ChapterReviewService {
         if (content.isBlank()) {
             throw new BusinessException("章节正文为空，无法做词典检查");
         }
-
-        List<GlossaryEntry> entries = glossaryService.list(book.getId());
-        if (entries.isEmpty()) {
-            throw new BusinessException("本书词典为空，先添加人物、地名或术语");
-        }
-
-        List<GlossaryScanner.Hit> hits = GlossaryScanner.scan(content, entries).stream()
-                .filter(hit -> hit.handling() == AliasHandling.VARIANT)
-                .toList();
-
-        Set<String> settled = new HashSet<>();
-        for (ChapterIssue issue : issueMapper.findByChapterId(chapterId)) {
-            if (issue.getSource() == IssueSource.GLOSSARY
-                    && (issue.getStatus() == ChapterIssueStatus.APPLIED
-                    || issue.getStatus() == ChapterIssueStatus.IGNORED)) {
-                settled.add(occurrenceKey(issue.getStartOffset(), issue.getEndOffset(), issue.getQuote()));
-            }
-        }
-
-        issueMapper.deleteUnresolved(chapterId, IssueSource.GLOSSARY.name());
-        for (GlossaryScanner.Hit hit : hits) {
-            if (settled.contains(occurrenceKey(hit.start(), hit.end(), hit.text()))) {
-                continue;
-            }
-            ChapterIssue issue = new ChapterIssue();
-            issue.setChapterId(chapterId);
-            issue.setQuote(hit.text());
-            issue.setStartOffset(hit.start());
-            issue.setEndOffset(hit.end());
-            issue.setCategory(IssueCategory.TERM);
-            issue.setSeverity(IssueSeverity.MEDIUM);
-            issue.setSuggestion(hit.canonical());
-            issue.setReason("应与词典统一为「" + hit.canonical() + "」（" + hit.kind().label() + "）");
-            issue.setStatus(ChapterIssueStatus.OPEN);
-            issue.setSource(IssueSource.GLOSSARY);
-            issueMapper.insert(issue);
-        }
+        // 词典为空时静默返回 0：这是个可选的补充扫描，不该因为没建词典就报错
+        glossaryCheckService.scan(chapterId, book.getId(), content);
         return review(chapterId);
     }
 
@@ -396,11 +382,24 @@ public class ChapterReviewService {
 
     @Transactional
     public ChapterApplyResultDto apply(Long issueId) {
+        return apply(issueId, null);
+    }
+
+    /**
+     * 采纳。suggestionOverride 非空时用它替换模型给的建议——逐条编辑后再采纳，
+     * 人改过的字才算数；为空则沿用库里存的原建议。
+     */
+    @Transactional
+    public ChapterApplyResultDto apply(Long issueId, String suggestionOverride) {
         ChapterIssue issue = requireIssue(issueId);
         if (issue.getStatus() == ChapterIssueStatus.APPLIED) {
             throw new BusinessException("这条意见已经采纳过了");
         }
-        if (issue.getSuggestion() == null || issue.getSuggestion().isBlank()) {
+        String replacement = suggestionOverride == null ? "" : suggestionOverride.strip();
+        if (replacement.isEmpty()) {
+            replacement = issue.getSuggestion() == null ? "" : issue.getSuggestion();
+        }
+        if (replacement.isBlank()) {
             throw new BusinessException("这条意见没有给出修改文本，无法采纳");
         }
 
@@ -413,7 +412,7 @@ public class ChapterReviewService {
         }
 
         String updatedContent = content.substring(0, location.start())
-                + issue.getSuggestion()
+                + replacement
                 + content.substring(location.end());
 
         ChapterRevision revision = new ChapterRevision();
@@ -571,10 +570,6 @@ public class ChapterReviewService {
 
     private static String squash(String value) {
         return value == null ? "" : value.replaceAll("\\s+", "");
-    }
-
-    private static String occurrenceKey(int start, int end, String quote) {
-        return start + ":" + end + ":" + (quote == null ? "" : quote);
     }
 
     private static String shorten(String value, int max) {

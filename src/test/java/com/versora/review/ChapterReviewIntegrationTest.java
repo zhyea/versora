@@ -250,6 +250,43 @@ class ChapterReviewIntegrationTest {
                 .hasSize(1);
     }
 
+    @Test
+    void appliesEditedSuggestionInsteadOfModelText() {
+        Chapter chapter = newChapter("他突然既使很累，也走进了屋里。");
+        reviewService.persist(chapter, chapter.getContent(), """
+                #ISSUE
+                QUOTE: 既使
+                SUGGESTION: 即使
+                CATEGORY: TYPO
+                SEVERITY: HIGH
+                REASON: 常见错别字
+                #END
+                """);
+        ChapterIssueDto issue = reviewService.review(chapter.getId()).issues().get(0);
+
+        // 逐条编辑：人在浮层里把建议改成自己的写法，采纳必须按人改的来，不能回退成模型原文
+        ChapterApplyResultDto applied = reviewService.apply(issue.id(), "虽然");
+        assertThat(applied.chapter().content()).isEqualTo("他突然虽然很累，也走进了屋里。");
+    }
+
+    @Test
+    void blankOverrideFallsBackToModelSuggestion() {
+        Chapter chapter = newChapter("他突然既使很累，也走进了屋里。");
+        reviewService.persist(chapter, chapter.getContent(), """
+                #ISSUE
+                QUOTE: 既使
+                SUGGESTION: 即使
+                CATEGORY: TYPO
+                SEVERITY: HIGH
+                REASON: 常见错别字
+                #END
+                """);
+        ChapterIssueDto issue = reviewService.review(chapter.getId()).issues().get(0);
+
+        ChapterApplyResultDto applied = reviewService.apply(issue.id(), "   ");
+        assertThat(applied.chapter().content()).isEqualTo("他突然即使很累，也走进了屋里。");
+    }
+
     private Chapter newChapter(String content) {
         BookDto book = bookService.create(new BookSaveDto("校对测试书", null, null, null));
         ChapterDto dto = chapterService.create(book.id(),

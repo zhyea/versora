@@ -99,8 +99,11 @@ export const api = {
   listIssues: (chapterId) => request(`/api/chapters/${chapterId}/issues`),
   proofread: (chapterId, onEvent, signal) =>
     streamSse(`/api/chapters/${chapterId}/proofread`, {}, onEvent, signal),
-  applyIssue: (issueId) =>
-    request(`/api/chapter-issues/${issueId}/apply`, { method: 'POST' }),
+  applyIssue: (issueId, suggestion) =>
+    request(`/api/chapter-issues/${issueId}/apply`, {
+      method: 'POST',
+      body: JSON.stringify({ suggestion: suggestion || '' })
+    }),
   ignoreIssue: (issueId) =>
     request(`/api/chapter-issues/${issueId}/status`, {
       method: 'PUT',
@@ -121,8 +124,6 @@ export const api = {
     request(`/api/glossary/${entryId}`, { method: 'PUT', body: JSON.stringify(body) }),
   deleteGlossary: (entryId) =>
     request(`/api/glossary/${entryId}`, { method: 'DELETE' }),
-  glossaryCheck: (chapterId) =>
-    request(`/api/chapters/${chapterId}/glossary-check`, { method: 'POST' }),
 
   // 专名体检要调模型，用 POST；忽略表按书存
   properNouns: (chapterId) =>

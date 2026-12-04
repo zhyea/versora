@@ -12,6 +12,8 @@ import com.versora.glossary.GlossaryAlias;
 import com.versora.glossary.GlossaryEntry;
 import com.versora.glossary.GlossaryService;
 import com.versora.review.dto.ProperNounDto;
+import com.versora.review.dto.ProperNounScanDto;
+import com.versora.review.dto.ProperNounSkippedDto;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -61,7 +63,7 @@ public class ProperNounService {
         this.aiEditingService = aiEditingService;
     }
 
-    public List<ProperNounDto> scan(Long chapterId) {
+    public ProperNounScanDto scan(Long chapterId) {
         Chapter chapter = chapterService.requireChapter(chapterId);
         Book book = bookService.requireBook(chapter.getBookId());
         String content = chapter.getContent() == null ? "" : chapter.getContent();
@@ -72,17 +74,22 @@ public class ProperNounService {
         String payload = TextMetrics.truncate(content, MAX_CONTENT_CHARS);
         String raw = ask(book, chapter, payload);
 
+        ProperNounFilter.Scan cleaned = ProperNounFilter.scan(
+                splitLines(raw), payload, knownTerms(book.getId()));
         List<ProperNounDto> candidates = new ArrayList<>();
-        for (ProperNounFilter.Candidate candidate
-                : ProperNounFilter.cleanCandidates(splitLines(raw), payload, knownTerms(book.getId()))) {
+        for (ProperNounFilter.Candidate candidate : cleaned.items()) {
             candidates.add(new ProperNounDto(candidate.term(),
                     candidate.kind().name(),
                     candidate.kind().label(),
                     ProperNounFilter.count(content, candidate.term()),
                     ProperNounFilter.snippet(content, candidate.term(), SNIPPET_RADIUS)));
         }
-        log.info("专名体检：章节 {} 抽出 {} 个候选", chapterId, candidates.size());
-        return candidates;
+        List<ProperNounSkippedDto> skipped = cleaned.skipped().stream()
+                .map(item -> new ProperNounSkippedDto(item.term(), item.duplicateOf()))
+                .toList();
+        log.info("专名体检：章节 {} 抽出 {} 个候选，跳过 {} 个与词典近似",
+                chapterId, candidates.size(), skipped.size());
+        return new ProperNounScanDto(candidates, skipped);
     }
 
     /** 已忽略的词，忽略一次之后不再出现在体检结果里。 */

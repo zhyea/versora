@@ -50,6 +50,34 @@ const ALIAS_HANDLINGS = [
   { code: 'NICKNAME', label: '合法称呼' }
 ]
 
+/**
+ * 从正文选区取词。选中「发思巴。」不该把句号带进词典，所以去空白、剥首尾标点和成对包裹符号。
+ * 只做这一类确定性的清理，不改字本身——选错了由用户在表单里改。
+ */
+function cleanGlossaryTerm(text) {
+  let value = (text || '').replace(/\s+/g, ' ').trim()
+  const WRAPS = [
+    ['「', '」'], ['『', '』'], ['“', '”'], ['"', '"'], ['‘', '’'],
+    ['《', '》'], ['〈', '〉'], ['（', '）'], ['(', ')'], ['【', '】'], ['[', ']']
+  ]
+  let changed = true
+  while (changed && value) {
+    changed = false
+    const trimmed = value.replace(/^[，。、；：！？…—·]+/, '').replace(/[，。、；：！？…—·]+$/, '').trim()
+    if (trimmed !== value) {
+      value = trimmed
+      changed = true
+    }
+    for (const [open, close] of WRAPS) {
+      if (value.length >= 2 && value.startsWith(open) && value.endsWith(close)) {
+        value = value.slice(open.length, value.length - close.length).trim()
+        changed = true
+      }
+    }
+  }
+  return value
+}
+
 const SEVERITY_LABELS = { HIGH: '高', MEDIUM: '中', LOW: '低' }
 const STATUS_LABELS = { OPEN: '待处理', APPLIED: '已采纳', IGNORED: '已忽略', STALE: '已失效' }
 
@@ -153,7 +181,11 @@ export function versoraApp() {
     glossaryFilter: '',
     glossaryFormOpen: false,
     glossaryEditingId: null,
-    glossaryForm: { kind: 'PERSON', canonical: '', note: '', aliases: [] },
+    glossaryForm: { kind: 'PERSON', canonical: '', note: '', aliases: [], handling: 'VARIANT' },
+    /** NEW = 新建词条；数字 = 把选中的文字挂到该词条当别名 */
+    glossaryFormTarget: 'NEW',
+    /** 正文选区浮层：选中文字后出现，用来把这段字直接送进词典 */
+    glossarySelection: { open: false, x: 0, y: 0, text: '', tooLong: false },
     glossaryKinds: GLOSSARY_KINDS,
     aliasHandlings: ALIAS_HANDLINGS,
     // 专名体检：候选是「正文里的实际写法」，正确写法由人填
@@ -161,6 +193,8 @@ export function versoraApp() {
     properNounLoading: false,
     properNounError: '',
     properNounItems: [],
+    /** 因与词典近似被后端跳过的候选，列出来让用户知道跳了什么 */
+    properNounSkipped: [],
     properNounBulkSaving: false,
     proofreading: false,
     proofreadThinking: '',
@@ -170,7 +204,7 @@ export function versoraApp() {
     proofreadError: '',
     proofreadFailedBlocks: 0,
     proofreadAbort: null,
-    tip: { issue: null, x: 0, y: 0, above: false, pinned: false },
+    tip: { issue: null, x: 0, y: 0, above: false, pinned: false, draft: '' },
     toast: '',
     settingsOpen: false,
     settingsLoading: false,
@@ -266,6 +300,54 @@ export function versoraApp() {
     },
 
     /** 词典按类型分组；搜索同时命中标准名、备注和别名。 */
+    /** 选区浮层的位置：跟随鼠标，靠右靠下都要夹紧，别被窗口切掉 */
+    get glossarySelectionStyle() {
+      const width = 240
+      const viewWidth = window.innerWidth || 1024
+      const viewHeight = window.innerHeight || 768
+      const left = Math.min(Math.max(8, this.glossarySelection.x), Math.max(8, viewWidth - width - 12))
+      const top = Math.min(Math.max(8, this.glossarySelection.y + 14), Math.max(8, viewHeight - 120))
+      return `left:${left}px; top:${top}px; width:${width}px;`
+    },
+
+    /** 选中的字是否已经在词典里：标准名优先于别名，决定浮层给的是「收入」还是「编辑」 */
+    get glossarySelectionHit() {
+      const text = this.glossarySelection.text
+      if (!text) {
+        return null
+      }
+      const entries = this.glossaryEntries || []
+      const byCanonical = entries.find((entry) => entry.canonical === text)
+      if (byCanonical) {
+        return { entry: byCanonical, matched: 'canonical' }
+      }
+      for (const entry of entries) {
+        if ((entry.aliases || []).some((alias) => alias.alias === text)) {
+          return { entry, matched: 'alias' }
+        }
+      }
+      return null
+    },
+
+    /** 「归属」下拉：新建，或挂到某个已有词条 */
+    get glossaryTargetOptions() {
+      return [
+        { code: 'NEW', label: '新建词条' },
+        ...(this.glossaryEntries || []).map((entry) => ({
+          code: String(entry.id),
+          label: entry.canonical + '（' + (entry.kindLabel || '') + '）'
+        }))
+      ]
+    },
+
+    get glossaryTargetEntry() {
+      if (this.glossaryFormTarget === 'NEW') {
+        return null
+      }
+      return (this.glossaryEntries || [])
+        .find((entry) => String(entry.id) === String(this.glossaryFormTarget)) || null
+    },
+
     get glossaryGroups() {
       const keyword = this.glossaryFilter.trim().toLowerCase()
       const entries = this.glossaryEntries.filter((entry) => {
@@ -636,7 +718,7 @@ export function versoraApp() {
         return
       }
       if (this.openIssueCount
-          && !window.confirm(`重新校对会替换当前 ${this.openIssueCount} 条待处理意见，继续？`)) {
+          && !window.confirm(`重新校对会重算当前 ${this.openIssueCount} 条待处理意见（含词典意见），继续？`)) {
         return
       }
 
@@ -735,7 +817,9 @@ export function versoraApp() {
         x: left,
         y: above ? rect.top - 10 : rect.bottom + 10,
         above,
-        pinned: false
+        pinned: false,
+        // 建议文本可就地改：逐条编辑后再采纳，人改的字才算数
+        draft: issue.suggestion || ''
       }
     },
 
@@ -783,17 +867,26 @@ export function versoraApp() {
       if (!issue || this.applyingIssueId) {
         return
       }
-      // 单字替换先落到确认态，第二次点击才真正提交：一个字之差读起来仍然通顺，手滑一次就改坏了
-      if (issue.singleCharEdit && this.confirmApplyId !== issue.id) {
+      // 浮层里改过的文本优先；没改就是模型给的原文建议
+      const edited = this.tip.issue?.id === issue.id ? (this.tip.draft || '').trim() : ''
+      const original = (issue.suggestion || '').trim()
+      const replacement = edited || original
+      if (!replacement) {
+        this.notify('替换文本不能为空')
+        return
+      }
+      // 单字替换先落到确认态，第二次点击才真正提交：一个字之差读起来仍然通顺，手滑一次就改坏了。
+      // 人已经手动改过文本，说明看过了，不必再拦一次。
+      if (issue.singleCharEdit && replacement === original && this.confirmApplyId !== issue.id) {
         this.confirmApplyId = issue.id
         return
       }
       this.confirmApplyId = null
       this.applyingIssueId = issue.id
       try {
-        const result = await api.applyIssue(issue.id)
+        const result = await api.applyIssue(issue.id, replacement === original ? '' : replacement)
         this.applyReviewResult(result)
-        this.notify('已采纳，可在工具栏撤销')
+        this.notify(replacement === original ? '已采纳，可在工具栏撤销' : '已按你改的文本采纳，可在工具栏撤销')
       } catch (error) {
         this.notify(error.message)
         if (this.activeChapter) {
@@ -900,33 +993,118 @@ export function versoraApp() {
     startGlossaryCreate() {
       this.glossaryFormOpen = true
       this.glossaryEditingId = null
-      this.glossaryForm = { kind: 'PERSON', canonical: '', note: '', aliases: [] }
+      this.glossaryFormTarget = 'NEW'
+      this.glossaryForm = { kind: 'PERSON', canonical: '', note: '', aliases: [], handling: 'VARIANT' }
       this.glossaryError = ''
-      this.$nextTick(() => this.$refs.glossaryCanonical?.focus())
+      this.focusGlossaryForm()
     },
 
-    startGlossaryEdit(entry) {
+    startGlossaryEdit(entry, aliasIndex = null) {
       if (!entry) {
         return
       }
       this.glossaryFormOpen = true
       this.glossaryEditingId = entry.id
+      this.glossaryFormTarget = 'NEW'
       this.glossaryForm = {
         kind: entry.kind || 'OTHER',
         canonical: entry.canonical,
         note: entry.note || '',
+        handling: 'VARIANT',
         aliases: (entry.aliases || []).map((alias) => ({
           alias: alias.alias,
           handling: alias.handling
         }))
       }
       this.glossaryError = ''
+      this.focusGlossaryForm(aliasIndex)
+    },
+
+    /**
+     * 表单固定在滚动区顶部：词条多时点「编辑」，表单在屏幕外，看着像没反应。
+     * 不跟浏览器抢滚动位置（scrollIntoView 在嵌套滚动容器里会滚过头），直接把列表拉回顶部。
+     * 从某个别名点进来时（aliasIndex 有值），落到那一行的输入框，而不是标准名。
+     */
+    focusGlossaryForm(aliasIndex = null) {
+      this.$nextTick(() => {
+        if (this.$refs.glossaryScroller) {
+          this.$refs.glossaryScroller.scrollTop = 0
+        }
+        if (aliasIndex != null && aliasIndex >= 0) {
+          const inputs = document.querySelectorAll('[data-glossary-alias-input]')
+          inputs[aliasIndex]?.focus({ preventScroll: true })
+          return
+        }
+        this.$refs.glossaryCanonical?.focus({ preventScroll: true })
+      })
     },
 
     cancelGlossaryForm() {
       this.glossaryFormOpen = false
       this.glossaryEditingId = null
+      this.glossaryFormTarget = 'NEW'
       this.glossaryError = ''
+    },
+
+    /** 切到「挂到某个词条」时，输入框里多半还停着它自己的标准名，先清掉再让人填别名 */
+    onGlossaryTargetChange() {
+      this.glossaryError = ''
+      const entry = this.glossaryTargetEntry
+      if (entry && this.glossaryForm.canonical.trim() === entry.canonical) {
+        this.glossaryForm.canonical = ''
+      }
+    },
+
+    /** 正文里选中文字：把选区和鼠标位置记下来，浮层跟着出现 */
+    captureGlossarySelection(event) {
+      const el = event.target
+      if (!el || el.selectionStart == null) {
+        return
+      }
+      if (el.selectionStart === el.selectionEnd) {
+        this.glossarySelection.open = false
+        return
+      }
+      const text = cleanGlossaryTerm((el.value || '').slice(el.selectionStart, el.selectionEnd))
+      if (!text) {
+        this.glossarySelection.open = false
+        return
+      }
+      let x = event.clientX
+      let y = event.clientY
+      if (!x && !y) {
+        // 键盘选词没有鼠标坐标，落在编辑区右上角
+        const box = el.getBoundingClientRect()
+        x = box.right - 260
+        y = box.top + 48
+      }
+      this.glossarySelection = { open: true, x, y, text, tooLong: text.length > 120 }
+    },
+
+    hideGlossarySelection() {
+      this.glossarySelection.open = false
+    },
+
+    /** 浮层按钮：已收录的直接去编辑，没收录的预填成新词条 */
+    async incomeSelection() {
+      const text = this.glossarySelection.text
+      if (!text || this.glossarySelection.tooLong) {
+        return
+      }
+      this.hideGlossarySelection()
+      const book = this.activeBook
+      if (!book) {
+        return
+      }
+      await this.openGlossary(book)
+      const entry = this.glossaryEntries.find((item) => item.canonical === text)
+        || this.glossaryEntries.find((item) => (item.aliases || []).some((alias) => alias.alias === text))
+      if (entry) {
+        this.startGlossaryEdit(entry)
+        return
+      }
+      this.startGlossaryCreate()
+      this.glossaryForm.canonical = text
     },
 
     addGlossaryAlias() {
@@ -938,6 +1116,9 @@ export function versoraApp() {
     },
 
     async saveGlossaryEntry() {
+      if (this.glossaryFormTarget !== 'NEW') {
+        return this.saveGlossaryAlias()
+      }
       const canonical = this.glossaryForm.canonical.trim()
       if (!canonical || this.glossarySaving) {
         return
@@ -969,6 +1150,55 @@ export function versoraApp() {
       }
     },
 
+    /**
+     * 把输入框里的字挂到已有词条当别名。
+     * 后端是「别名整体覆盖」，所以必须带上目标词条原有的别名一起提交，否则会把它别的别名删掉。
+     */
+    async saveGlossaryAlias() {
+      const target = this.glossaryTargetEntry
+      if (!target || this.glossarySaving) {
+        return
+      }
+      const text = this.glossaryForm.canonical.trim()
+      const handling = this.glossaryForm.handling || 'VARIANT'
+      if (!text) {
+        return
+      }
+      if (text === target.canonical) {
+        this.glossaryError = '这就是「' + target.canonical + '」本身，不用再挂一遍'
+        return
+      }
+      if ((target.aliases || []).some((alias) => alias.alias === text)) {
+        this.glossaryError = '「' + text + '」已经是它的别名'
+        return
+      }
+      if (handling === 'VARIANT' && text.length < 2) {
+        this.glossaryError = '错写至少两个字；单字称呼请选「合法称呼」'
+        return
+      }
+      const aliases = (target.aliases || [])
+        .map((alias) => ({ alias: alias.alias, handling: alias.handling }))
+        .concat([{ alias: text, handling }])
+      this.glossarySaving = true
+      this.glossaryError = ''
+      try {
+        await api.updateGlossary(target.id, {
+          kind: target.kind,
+          canonical: target.canonical,
+          note: target.note || '',
+          aliases
+        })
+        await this.loadGlossary()
+        this.cancelGlossaryForm()
+        this.notify('已挂到「' + target.canonical + '」：'
+          + text + (handling === 'VARIANT' ? ' 记为错写' : ' 记为称呼'))
+      } catch (error) {
+        this.glossaryError = error.message
+      } finally {
+        this.glossarySaving = false
+      }
+    },
+
     async deleteGlossaryEntry(entry) {
       if (!entry) {
         return
@@ -986,28 +1216,6 @@ export function versoraApp() {
       }
     },
 
-    /** 词典检查是确定性扫描，不调模型；先存盘，避免用旧正文算出来的偏移。 */
-    async checkGlossary() {
-      if (!this.activeChapter || this.proofreading || this.streaming) {
-        return
-      }
-      await this.saveChapter()
-      try {
-        const review = await api.glossaryCheck(this.activeChapter.id)
-        this.issues = review?.issues ?? []
-        this.undoAvailable = !!review?.undoAvailable
-        this.viewMode = 'review'
-        this.closeTip()
-        const open = review?.openCount ?? 0
-        this.notify(open ? `词典检查完成，${open} 条待处理` : '词典检查完成，没有发现不一致')
-      } catch (error) {
-        this.notify(error.message)
-        if (String(error.message || '').includes('词典为空') && this.activeBook) {
-          await this.openGlossary(this.activeBook)
-        }
-      }
-    },
-
     /** 专名体检：模型按形态挑专名，正确写法由人在抽屉里填，填完进词典。 */
     async openProperNouns() {
       if (!this.activeChapter || !this.activeBook || this.proofreading || this.streaming) {
@@ -1019,9 +1227,10 @@ export function versoraApp() {
       this.properNounLoading = true
       this.properNounError = ''
       this.properNounItems = []
+      this.properNounSkipped = []
       try {
-        const items = await api.properNouns(this.activeChapter.id)
-        this.properNounItems = (items ?? []).map((item) => ({
+        const result = await api.properNouns(this.activeChapter.id)
+        this.properNounItems = (result?.items ?? []).map((item) => ({
           term: item.term,
           count: item.count,
           context: item.context,
@@ -1030,6 +1239,7 @@ export function versoraApp() {
           kind: item.kind || 'OTHER',
           saving: false
         }))
+        this.properNounSkipped = result?.skipped ?? []
       } catch (error) {
         this.properNounError = error.message
       } finally {

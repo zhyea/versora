@@ -1,8 +1,8 @@
 package com.versora.review;
 
 import com.versora.common.ApiResponse;
-import com.versora.review.dto.ProperNounDto;
 import com.versora.review.dto.ProperNounIgnoreDto;
+import com.versora.review.dto.ProperNounScanDto;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -28,7 +28,7 @@ public class ProperNounController {
     }
 
     @PostMapping("/chapters/{chapterId}/proper-nouns")
-    public ApiResponse<List<ProperNounDto>> scan(@PathVariable Long chapterId) {
+    public ApiResponse<ProperNounScanDto> scan(@PathVariable Long chapterId) {
         return ApiResponse.ok(service.scan(chapterId));
     }
 

@@ -11,6 +11,7 @@ import com.versora.glossary.dto.GlossaryAliasSaveDto;
 import com.versora.glossary.dto.GlossaryEntryDto;
 import com.versora.glossary.dto.GlossarySaveDto;
 import com.versora.review.ChapterReviewService;
+import com.versora.review.GlossaryCheckService;
 import com.versora.review.dto.ChapterIssueDto;
 import com.versora.review.dto.ChapterReviewDto;
 import org.junit.jupiter.api.Test;
@@ -39,6 +40,8 @@ class GlossaryIntegrationTest {
     private GlossaryService glossaryService;
     @Autowired
     private ChapterReviewService reviewService;
+    @Autowired
+    private GlossaryCheckService glossaryCheckService;
 
     @Test
     void scansVariantsButNotNicknames() {
@@ -110,6 +113,34 @@ class GlossaryIntegrationTest {
                 List.of(new GlossaryAliasSaveDto("明", "NICKNAME"))));
         assertThat(allowed.aliases()).singleElement()
                 .satisfies(alias -> assertThat(alias.handling()).isEqualTo("NICKNAME"));
+    }
+
+    @Test
+    void emptyGlossaryScanReturnsNothingInsteadOfThrowing() {
+        BookDto book = newBook("空词典扫描测试");
+        ChapterDto chapter = newChapter(book, "张山来了。");
+
+        // 校对流程里词典扫描是附带项：没建词典就跳过去，不能把整次校对带崩
+        assertThat(glossaryCheckService.scan(chapter.id(), book.id(), "张山来了。")).isZero();
+        ChapterReviewDto review = reviewService.checkGlossary(chapter.id());
+        assertThat(review.issues()).isEmpty();
+        assertThat(review.openCount()).isZero();
+    }
+
+    @Test
+    void scanOnlyRebuildsGlossaryIssues() {
+        BookDto book = newBook("词典隔离测试");
+        ChapterDto chapter = newChapter(book, "张山来了。");
+        glossaryService.create(book.id(), new GlossarySaveDto("PERSON", "张三", null,
+                List.of(new GlossaryAliasSaveDto("张山", "VARIANT"))));
+
+        int first = glossaryCheckService.scan(chapter.id(), book.id(), "张山来了。");
+        int second = glossaryCheckService.scan(chapter.id(), book.id(), "张山来了。");
+
+        // 重扫要幂等：不该越扫越多
+        assertThat(first).isEqualTo(1);
+        assertThat(second).isEqualTo(1);
+        assertThat(reviewService.review(chapter.id()).issues()).hasSize(1);
     }
 
     private BookDto newBook(String title) {
