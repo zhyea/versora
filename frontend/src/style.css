@@ -9,6 +9,41 @@
   display: none !important;
 }
 
+/* 正文编辑器：contenteditable 里换行按纯文本还原，空章节用 data-placeholder 占位 */
+.vs-editor {
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-break: break-word;
+  caret-color: #1c1917;
+}
+
+.vs-editor:empty::before {
+  content: attr(data-placeholder);
+  color: #d6d3d1;
+  pointer-events: none;
+}
+
+/* 校对高亮：CSS Custom Highlight 只上色、不往正文里插节点，打字不会打断输入法 */
+::highlight(vs-issue-high) {
+  background-color: #fee2e2;
+  text-decoration: underline;
+}
+
+::highlight(vs-issue-mid) {
+  background-color: #fef3c7;
+  text-decoration: underline;
+}
+
+::highlight(vs-issue-low) {
+  background-color: #e0f2fe;
+  text-decoration: underline;
+}
+
+::highlight(vs-issue-term) {
+  background-color: #e0e7ff;
+  text-decoration: underline;
+}
+
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;

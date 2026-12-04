@@ -81,6 +81,24 @@ function cleanGlossaryTerm(text) {
 const SEVERITY_LABELS = { HIGH: '高', MEDIUM: '中', LOW: '低' }
 const STATUS_LABELS = { OPEN: '待处理', APPLIED: '已采纳', IGNORED: '已忽略', STALE: '已失效' }
 
+/** 意见高亮按严重程度分四色，名字要和 style.css 里的 ::highlight() 对齐 */
+const HIGHLIGHT_NAMES = ['vs-issue-high', 'vs-issue-mid', 'vs-issue-low', 'vs-issue-term']
+const BLOCK_TAGS = new Set(['DIV', 'P', 'LI', 'BLOCKQUOTE', 'PRE', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6'])
+
+/** 一条意见落到哪个高亮色：词典意见单独一色，其次按严重程度 */
+function highlightName(issue) {
+  if (issue?.category === 'TERM') {
+    return 'vs-issue-term'
+  }
+  if (issue?.severity === 'HIGH') {
+    return 'vs-issue-high'
+  }
+  if (issue?.severity === 'LOW') {
+    return 'vs-issue-low'
+  }
+  return 'vs-issue-mid'
+}
+
 const PUNCT_MAP = {
   '“': '"', '”': '"', '„': '"', '‟': '"', '＂': '"',
   '‘': "'", '’': "'", '‚': "'", '‛': "'", '＇': "'",
@@ -162,7 +180,13 @@ export function versoraApp() {
     saveState: '',
     waitSeconds: 0,
     abortController: null,
-    viewMode: 'edit',
+    // 正文同时是编辑面和审阅面：专注模式只留字，不画高亮也不弹意见卡
+    focusMode: false,
+    editorComposing: false,
+    /** 有没落库的改动，采纳 / 校对前要先刷下去 */
+    editorDirty: false,
+    saveTimer: null,
+    paintTimer: null,
     issues: [],
     issuesLoading: false,
     undoAvailable: false,
@@ -364,8 +388,8 @@ export function versoraApp() {
         .filter((group) => group.items.length)
     },
 
-    /** 正文切片：普通段落 + 带 issue 的高亮片段，交给 x-for 渲染，避免用 x-html 拼字符串 */
-    get reviewSegments() {
+    /** 意见在正文里的真实区间：优先用后端存的下标，正文被改过就退化成按原文搜索 */
+    get issueRanges() {
       const content = this.activeChapter?.content || ''
       if (!content) {
         return []
@@ -383,27 +407,10 @@ export function versoraApp() {
           range = locateQuote(content, issue.quote)
         }
         if (range && range.start >= 0 && range.end > range.start) {
-          located.push({ issue, ...range })
+          located.push({ issue, start: range.start, end: range.end })
         }
       }
-      located.sort((a, b) => a.start - b.start || b.end - a.end)
-
-      const segments = []
-      let cursor = 0
-      for (const item of located) {
-        if (item.start < cursor) {
-          continue
-        }
-        if (item.start > cursor) {
-          segments.push({ text: content.slice(cursor, item.start), issue: null })
-        }
-        segments.push({ text: content.slice(item.start, item.end), issue: item.issue })
-        cursor = item.end
-      }
-      if (cursor < content.length) {
-        segments.push({ text: content.slice(cursor), issue: null })
-      }
-      return segments
+      return located.sort((a, b) => a.start - b.start || b.end - a.end)
     },
 
     get tipStyle() {
@@ -440,6 +447,7 @@ export function versoraApp() {
 
     async toggleBook(book) {
       this.activeBookId = book.id
+      void this.ensureGlossaryCount(book.id)
       if (book.expanded) {
         book.expanded = false
         return
@@ -464,15 +472,22 @@ export function versoraApp() {
       if (this.activeChapter && this.activeChapter.id !== chapter.id) {
         await this.saveChapter()
       }
+      if (this.activeBookId !== book.id) {
+        void this.ensureGlossaryCount(book.id)
+      }
       this.activeBookId = book.id
       try {
         this.activeChapter = await api.getChapter(chapter.id)
         this.saveState = ''
-        this.viewMode = 'edit'
+        this.focusMode = false
+        this.editorDirty = false
+        clearTimeout(this.saveTimer)
+        this.saveTimer = null
         this.showHandled = false
         this.closeTip()
         await this.loadIssues(chapter.id)
         await this.loadHistory(chapter.id)
+        this.$nextTick(() => this.renderEditor())
       } catch (error) {
         this.notify(error.message)
       }
@@ -482,6 +497,7 @@ export function versoraApp() {
       if (!chapterId) {
         this.issues = []
         this.undoAvailable = false
+        this.$nextTick(() => this.paintIssues())
         return
       }
       this.issuesLoading = true
@@ -495,6 +511,7 @@ export function versoraApp() {
         this.undoAvailable = false
       } finally {
         this.issuesLoading = false
+        this.$nextTick(() => this.paintIssues())
       }
     },
 
@@ -519,6 +536,8 @@ export function versoraApp() {
       if (!this.activeChapter || this.saving) {
         return
       }
+      // 请求期间用户还在打字时，editorDirty 不能提前清掉，否则采纳前不会补一次保存
+      const snapshot = this.activeChapter.content
       this.saving = true
       this.saveState = '保存中…'
       try {
@@ -531,6 +550,9 @@ export function versoraApp() {
         this.activeChapter.wordCount = saved.wordCount
         this.syncChapterInTree(saved)
         this.saveState = '已保存'
+        if (this.activeChapter?.content === snapshot) {
+          this.editorDirty = false
+        }
       } catch (error) {
         this.saveState = '保存失败'
         this.notify(error.message)
@@ -654,7 +676,9 @@ export function versoraApp() {
         return
       }
       this.activeChapter.content = message.content
+      this.editorDirty = true
       await this.saveChapter()
+      this.$nextTick(() => this.renderEditor())
     },
 
     async copy(text) {
@@ -703,14 +727,371 @@ export function versoraApp() {
       this.notify(this.activeChapter.status === 'DONE' ? '已标记为定稿' : '已改回草稿')
     },
 
-    setViewMode(mode) {
-      if (mode === 'review' && !this.activeChapter) {
-        return
-      }
-      this.viewMode = mode
-      if (mode === 'edit') {
+    /**
+     * 取正文编辑器。不能只靠 $refs：从意见浮层的按钮点进来的调用链里，
+     * Alpine 把 magic 绑在浮层那个元素上，$refs 里没有 editor，会静默变成 undefined。
+     */
+    editorEl() {
+      return this.$refs?.editor || document.querySelector('[data-editor-text]')
+    },
+
+    setFocusMode(value) {
+      this.focusMode = !!value
+      if (this.focusMode) {
         this.closeTip()
       }
+      this.$nextTick(() => this.paintIssues())
+    },
+
+    /** 编辑区 DOM → 纯文本：文本节点原样拼，<br> 与块级边界折算成一个换行 */
+    serializeEditor() {
+      const el = this.editorEl()
+      if (!el) {
+        return this.activeChapter?.content || ''
+      }
+      let out = ''
+      const walk = (node) => {
+        for (const child of node.childNodes) {
+          if (child.nodeType === 3) {
+            out += child.nodeValue
+            continue
+          }
+          if (child.nodeType !== 1) {
+            continue
+          }
+          if (child.nodeName === 'BR') {
+            out += '\n'
+            continue
+          }
+          walk(child)
+          if (BLOCK_TAGS.has(child.nodeName)) {
+            out += '\n'
+          }
+        }
+      }
+      walk(el)
+      return out
+    },
+
+    /** 章节正文换了（切章 / 采纳 / 撤销 / AI 覆盖）才重建 DOM；正文字没变就不碰，免得打断输入 */
+    renderEditor() {
+      const el = this.editorEl()
+      if (!el) {
+        return
+      }
+      const content = this.activeChapter?.content || ''
+      if (el.textContent !== content) {
+        el.textContent = content
+      }
+      this.$nextTick(() => this.paintIssues())
+    },
+
+    scheduleEditorSave() {
+      clearTimeout(this.saveTimer)
+      this.saveTimer = setTimeout(() => {
+        this.saveTimer = null
+        this.saveChapter()
+      }, 1200)
+    },
+
+    /** 采纳 / 校对读的是服务端正文，先把没落库的改动刷下去 */
+    async flushEditorSave() {
+      if (this.saveTimer) {
+        clearTimeout(this.saveTimer)
+        this.saveTimer = null
+      }
+      if (this.editorDirty) {
+        await this.saveChapter()
+      }
+      // 前一次保存还在飞就先等它，别让服务端读到最后一次落库之前的正文
+      for (let i = 0; i < 20 && this.saving; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 50))
+      }
+      if (this.editorDirty) {
+        await this.saveChapter()
+      }
+    },
+
+    onEditorInput() {
+      if (!this.activeChapter) {
+        return
+      }
+      this.activeChapter.content = this.serializeEditor()
+      this.editorDirty = true
+      this.scheduleEditorSave()
+      if (!this.editorComposing) {
+        this.schedulePaint()
+      }
+    },
+
+    /** 回车不生成 <div>/<br>：正文换行必须是真 "\n"，否则字符偏移和高亮对不上 */
+    onEditorBeforeInput(event) {
+      if (event.inputType === 'insertParagraph' || event.inputType === 'insertLineBreak') {
+        event.preventDefault()
+        this.insertEditorText('\n')
+      }
+    },
+
+    onEditorPaste(event) {
+      const data = event.clipboardData || event.dataTransfer
+      this.insertEditorText(data ? data.getData('text/plain') : '')
+    },
+
+    insertEditorText(text) {
+      const el = this.editorEl()
+      const selection = window.getSelection()
+      if (!el || !selection || !selection.rangeCount) {
+        return
+      }
+      const range = selection.getRangeAt(0)
+      if (!el.contains(range.commonAncestorContainer)) {
+        return
+      }
+      range.deleteContents()
+      if (text) {
+        const node = document.createTextNode(text)
+        range.insertNode(node)
+        range.setStart(node, node.nodeValue.length)
+        range.collapse(true)
+        selection.removeAllRanges()
+        selection.addRange(range)
+      }
+      this.onEditorInput()
+    },
+
+    /** 输入法组合结束：这一帧的 DOM 才算稳定，先落正文再重画高亮 */
+    onCompositionEnd() {
+      this.editorComposing = false
+      this.onEditorInput()
+      this.$nextTick(() => this.paintIssues())
+    },
+
+    onEditorBlur() {
+      this.hideGlossarySelection()
+      this.normalizeEditor()
+      // 点进意见卡（改建议文本）不能把卡片关掉，点别处才关
+      setTimeout(() => {
+        const active = document.activeElement
+        if (active && active.closest && active.closest('[data-issue-tip="1"]')) {
+          return
+        }
+        this.closeTip()
+      }, 0)
+    },
+
+    /** 浏览器偶尔仍会塞进 <br>，失焦时按正文重建一次，保证偏移从 0 连续 */
+    normalizeEditor() {
+      const el = this.editorEl()
+      if (!el || this.editorComposing) {
+        return
+      }
+      if (el.querySelector('br,div,p')) {
+        el.textContent = this.activeChapter?.content || ''
+        this.$nextTick(() => this.paintIssues())
+      }
+    },
+
+    /**
+     * 用 CSS Custom Highlight 上色：Range 是活的，插入文字时浏览器自己调边界，
+     * 正文里不插节点，所以打字、输入法、撤销栈都不受影响。
+     */
+    paintIssues() {
+      const registry = window.CSS && window.CSS.highlights
+      if (!registry || typeof window.Highlight !== 'function') {
+        return false
+      }
+      for (const name of HIGHLIGHT_NAMES) {
+        registry.delete(name)
+      }
+      const el = this.editorEl()
+      if (!el || this.focusMode) {
+        return true
+      }
+      const content = this.activeChapter?.content || ''
+      const ranges = this.issueRanges
+      if (!ranges.length) {
+        return true
+      }
+      const nodes = []
+      let total = 0
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+      while (walker.nextNode()) {
+        const node = walker.currentNode
+        nodes.push({ node, start: total })
+        total += node.nodeValue.length
+      }
+      // DOM 里的字和正文对不上说明还在组合输入或混进了 <br>，这轮不画，等下次
+      if (total !== content.length) {
+        return false
+      }
+      const buckets = new Map(HIGHLIGHT_NAMES.map((name) => [name, []]))
+      for (const item of ranges) {
+        const range = this.buildTextRange(nodes, item.start, item.end)
+        if (range) {
+          buckets.get(highlightName(item.issue)).push(range)
+        }
+      }
+      for (const [name, list] of buckets) {
+        if (list.length) {
+          registry.set(name, new window.Highlight(...list))
+        }
+      }
+      return true
+    },
+
+    buildTextRange(nodes, start, end) {
+      const locate = (offset) => {
+        for (const item of nodes) {
+          const length = item.node.nodeValue.length
+          if (offset <= item.start + length) {
+            return { node: item.node, offset: Math.max(0, offset - item.start) }
+          }
+        }
+        return null
+      }
+      const from = locate(start)
+      const to = locate(end)
+      if (!from || !to) {
+        return null
+      }
+      const range = document.createRange()
+      try {
+        range.setStart(from.node, from.offset)
+        range.setEnd(to.node, to.offset)
+      } catch {
+        return null
+      }
+      return range
+    },
+
+    schedulePaint() {
+      clearTimeout(this.paintTimer)
+      this.paintTimer = setTimeout(() => {
+        this.paintTimer = null
+        this.paintIssues()
+      }, 260)
+    },
+
+    /** 光标在正文里的字符下标，和 chapter_issue 的 start/end 同一套 UTF-16 计数 */
+    caretOffset() {
+      const el = this.editorEl()
+      const selection = window.getSelection()
+      if (!el || !selection || !selection.rangeCount) {
+        return -1
+      }
+      const active = selection.getRangeAt(0)
+      if (!el.contains(active.startContainer)) {
+        return -1
+      }
+      const probe = document.createRange()
+      probe.selectNodeContents(el)
+      probe.setEnd(active.endContainer, active.endOffset)
+      return probe.toString().length
+    },
+
+    caretRect() {
+      const selection = window.getSelection()
+      if (!selection || !selection.rangeCount) {
+        return null
+      }
+      const range = selection.getRangeAt(0).cloneRange()
+      range.collapse(true)
+      const rect = range.getBoundingClientRect()
+      if (rect && (rect.height || rect.top || rect.left)) {
+        return rect
+      }
+      const rects = range.getClientRects()
+      if (rects.length) {
+        return rects[0]
+      }
+      const editor = this.editorEl()
+      return editor ? editor.getBoundingClientRect() : null
+    },
+
+    /** 光标停进某条意见就出卡片；有选区时让位给「收入词条」浮层 */
+    onEditorCaret(event) {
+      if (!this.activeChapter) {
+        return
+      }
+      const selection = window.getSelection()
+      if (!selection || !selection.rangeCount) {
+        return
+      }
+      if (!selection.isCollapsed) {
+        this.captureGlossarySelection(event)
+        return
+      }
+      this.glossarySelection.open = false
+      if (this.focusMode) {
+        this.closeTip()
+        return
+      }
+      const offset = this.caretOffset()
+      const hit = offset >= 0
+        ? this.issueRanges.find((item) => offset >= item.start && offset <= item.end)
+        : null
+      if (!hit) {
+        this.closeTip()
+        return
+      }
+      if (this.tip.issue?.id === hit.issue.id) {
+        this.tip.pinned = true
+        return
+      }
+      this.showCaretTip(hit.issue)
+    },
+
+    showCaretTip(issue) {
+      const rect = this.caretRect()
+      const width = 340
+      const margin = 12
+      let left = rect ? rect.left : margin
+      let top = rect ? rect.bottom + 10 : 120
+      let above = false
+      if (rect && rect.top > 300) {
+        above = true
+        top = rect.top - 10
+      }
+      left = Math.min(Math.max(margin, left), Math.max(margin, window.innerWidth - width - margin))
+      this.confirmApplyId = null
+      this.tip = {
+        issue,
+        x: left,
+        y: top,
+        above,
+        pinned: true,
+        draft: issue.suggestion || ''
+      }
+    },
+
+    /** 采纳后把光标放到替换文本末尾，人接着往下写，不用重新找位置 */
+    placeCaret(offset) {
+      const el = this.editorEl()
+      if (!el) {
+        return
+      }
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+      let rest = Math.max(0, offset)
+      let target = null
+      while (walker.nextNode()) {
+        const node = walker.currentNode
+        const length = node.nodeValue.length
+        if (rest <= length) {
+          target = { node, offset: rest }
+          break
+        }
+        rest -= length
+      }
+      if (!target) {
+        return
+      }
+      const range = document.createRange()
+      range.setStart(target.node, target.offset)
+      range.collapse(true)
+      const selection = window.getSelection()
+      selection.removeAllRanges()
+      selection.addRange(range)
+      el.focus({ preventScroll: true })
     },
 
     async proofreadChapter() {
@@ -722,7 +1103,9 @@ export function versoraApp() {
         return
       }
 
-      this.viewMode = 'review'
+      // 校对读的是服务端正文，先把手上的改动落库，别拿旧稿去校对
+      await this.flushEditorSave()
+      this.focusMode = false
       this.proofreading = true
       this.proofreadError = ''
       this.proofreadFailedBlocks = 0
@@ -797,70 +1180,30 @@ export function versoraApp() {
       }
     },
 
-    showIssueTip(event, issue) {
-      if (this.tip.pinned && this.tip.issue?.id !== issue.id) {
-        return
-      }
-      clearTimeout(this.tipTimer)
-      const rect = event.currentTarget.getBoundingClientRect()
-      const width = 340
-      const left = Math.min(
-        Math.max(rect.left + rect.width / 2 - width / 2, 12),
-        Math.max(12, window.innerWidth - width - 12)
-      )
-      const above = rect.top > 260
-      if (this.tip.issue?.id !== issue.id) {
-        this.confirmApplyId = null
-      }
-      this.tip = {
-        issue,
-        x: left,
-        y: above ? rect.top - 10 : rect.bottom + 10,
-        above,
-        pinned: false,
-        // 建议文本可就地改：逐条编辑后再采纳，人改的字才算数
-        draft: issue.suggestion || ''
-      }
-    },
-
-    pinIssueTip(event, issue) {
-      if (this.tip.pinned && this.tip.issue?.id === issue.id) {
-        this.closeTip()
-        return
-      }
-      this.showIssueTip(event, issue)
-      this.tip.pinned = true
-    },
-
-    keepTip() {
-      clearTimeout(this.tipTimer)
-    },
-
-    scheduleHideTip() {
-      if (this.tip.pinned) {
-        return
-      }
-      clearTimeout(this.tipTimer)
-      this.tipTimer = setTimeout(() => this.closeTip(), 180)
-    },
-
     closeTip() {
-      clearTimeout(this.tipTimer)
       this.confirmApplyId = null
       this.tip = { issue: null, x: 0, y: 0, above: false, pinned: false }
     },
 
-    applyReviewResult(result) {
+    /** 服务端改完正文统一走这里：重建编辑区、重画高亮，需要时把光标放回替换处 */
+    applyReviewResult(result, caretOffset = null) {
       if (result?.chapter && this.activeChapter) {
         this.activeChapter.content = result.chapter.content
         this.activeChapter.wordCount = result.chapter.wordCount
         this.syncChapterInTree(result.chapter)
+        this.editorDirty = false
       }
       if (result?.review) {
         this.issues = result.review.issues ?? []
         this.undoAvailable = !!result.review.undoAvailable
       }
       this.closeTip()
+      this.$nextTick(() => {
+        this.renderEditor()
+        if (caretOffset != null) {
+          this.placeCaret(caretOffset)
+        }
+      })
     },
 
     async applyIssue(issue) {
@@ -883,9 +1226,12 @@ export function versoraApp() {
       }
       this.confirmApplyId = null
       this.applyingIssueId = issue.id
+      // 采纳是按服务端正文算的，先把编辑器里没落库的字刷下去，否则刚写的那几个字会被回去
+      const target = this.issueRanges.find((item) => item.issue.id === issue.id)
+      await this.flushEditorSave()
       try {
         const result = await api.applyIssue(issue.id, replacement === original ? '' : replacement)
-        this.applyReviewResult(result)
+        this.applyReviewResult(result, target ? target.start + replacement.length : null)
         this.notify(replacement === original ? '已采纳，可在工具栏撤销' : '已按你改的文本采纳，可在工具栏撤销')
       } catch (error) {
         this.notify(error.message)
@@ -910,6 +1256,7 @@ export function versoraApp() {
         this.issues = review?.issues ?? []
         this.undoAvailable = !!review?.undoAvailable
         this.closeTip()
+        this.$nextTick(() => this.paintIssues())
       } catch (error) {
         this.notify(error.message)
       }
@@ -923,6 +1270,7 @@ export function versoraApp() {
         const review = await api.reopenIssue(issue.id)
         this.issues = review?.issues ?? []
         this.undoAvailable = !!review?.undoAvailable
+        this.$nextTick(() => this.paintIssues())
         this.notify('已恢复到待处理')
       } catch (error) {
         this.notify(error.message)
@@ -970,6 +1318,26 @@ export function versoraApp() {
       }
       this.glossaryOpen = false
       this.cancelGlossaryForm()
+    },
+
+    /** 顶栏「词典」的角标：选中这本书时顺手取一次，接口挂了就空着，不打扰写作 */
+    async ensureGlossaryCount(bookId) {
+      if (!bookId || this.glossaryCounts[bookId] != null) {
+        return
+      }
+      await this.refreshGlossaryCount(bookId)
+    },
+
+    async refreshGlossaryCount(bookId) {
+      if (!bookId) {
+        return
+      }
+      try {
+        const entries = await api.glossary(bookId)
+        this.glossaryCounts = { ...this.glossaryCounts, [bookId]: entries.length }
+      } catch {
+        // 词典接口不可用时只留空角标
+      }
     },
 
     async loadGlossary() {
@@ -1057,21 +1425,24 @@ export function versoraApp() {
 
     /** 正文里选中文字：把选区和鼠标位置记下来，浮层跟着出现 */
     captureGlossarySelection(event) {
-      const el = event.target
-      if (!el || el.selectionStart == null) {
-        return
-      }
-      if (el.selectionStart === el.selectionEnd) {
+      const el = this.editorEl()
+      const selection = window.getSelection()
+      if (!el || !selection || !selection.rangeCount || selection.isCollapsed) {
         this.glossarySelection.open = false
         return
       }
-      const text = cleanGlossaryTerm((el.value || '').slice(el.selectionStart, el.selectionEnd))
+      const range = selection.getRangeAt(0)
+      if (!el.contains(range.commonAncestorContainer)) {
+        this.glossarySelection.open = false
+        return
+      }
+      const text = cleanGlossaryTerm(range.toString())
       if (!text) {
         this.glossarySelection.open = false
         return
       }
-      let x = event.clientX
-      let y = event.clientY
+      let x = event ? event.clientX : 0
+      let y = event ? event.clientY : 0
       if (!x && !y) {
         // 键盘选词没有鼠标坐标，落在编辑区右上角
         const box = el.getBoundingClientRect()
@@ -1275,6 +1646,7 @@ export function versoraApp() {
           aliases
         })
         this.properNounItems = this.properNounItems.filter((entry) => entry !== item)
+        void this.refreshGlossaryCount(this.activeBook.id)
         this.notify(aliases.length ? `已登记：${item.term} → ${canonical}` : `已收入词典：${canonical}`)
       } catch (error) {
         this.notify(error.message)
@@ -1321,6 +1693,9 @@ export function versoraApp() {
         }
       }
       this.properNounBulkSaving = false
+      if (done) {
+        void this.refreshGlossaryCount(this.activeBook.id)
+      }
       this.notify(failed.length
         ? `收入 ${done} 条，${failed.length} 条失败（${failed[0]}）`
         : `已收入词典 ${done} 条`)
@@ -1336,21 +1711,6 @@ export function versoraApp() {
       } catch (error) {
         this.notify(error.message)
       }
-    },
-
-    severityClass(issue) {
-      const severity = typeof issue === 'string' ? issue : issue?.severity
-      const category = typeof issue === 'string' ? '' : issue?.category
-      if (category === 'TERM') {
-        return 'bg-indigo-100/80 decoration-indigo-400'
-      }
-      if (severity === 'HIGH') {
-        return 'bg-red-100/90 decoration-red-400'
-      }
-      if (severity === 'LOW') {
-        return 'bg-sky-100/80 decoration-sky-400'
-      }
-      return 'bg-amber-100/90 decoration-amber-400'
     },
 
     severityChipClass(severity) {
